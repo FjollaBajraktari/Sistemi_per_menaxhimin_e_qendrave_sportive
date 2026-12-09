@@ -297,9 +297,6 @@ konflikteve të orarit
 Error Response
 
 
-
-
-
 4.1 LOGJIKA E VALIDIMIT DHE VALIDIMI I KONFLIKTEVE 
 Në përputhje me kërkesën funksionale KF-07, sistemi nuk lejon rezervimin e dyfishtë të së njëjtës hapësirë në të njëjtën fashë orare. Skripti errorHandling.php analizon nëse ekziston një rezervim me status ‘Aktiv’ për schedule_id përkatëse.
  
@@ -321,3 +318,138 @@ Projekti është vendosur në repository në GitHub. Të gjitha ndryshimet nga f
 
 7. PËRFUNDIM
 Raporti i Dytë provon plotësisht kalimin me sukses nga planifikimi te prototipi funksional. Shtresa e të dhënave ekziston realisht në MySQL me të gjitha relacionet e nevojshme, backend-i në PHP përpunon me sukses kërkesat dhe validon gabimet/konflikteve të orareve, si dhe komunikimi përmes API JSON është testuar dhe konfirmuar me sukses. Sistemi është gati për integrim të mëtejshëm me ndërfaqen e përdoruesit në faqet e frontend-it.
+
+RAPORTI 3 TEKNIK
+Frontend, integrimi dhe progresi funksional
+
+1.HYRJE
+Në këtë fazë të zhvillimit, aplikacioni Sistemi për Menaxhimin e Qendrave Sportive kalon nga komponentë të izoluar në një sistem funksional të integruar, ku përdoruesi mund të shfletojë fushat sportive me fotografi dhe parapamje (hover preview), të regjistrohet ose të kyçet në llogari, të kontrollojë disponueshmërinë e orareve dhe të kryejë ose anulojë rezervime me ruajtje të menjëhershme në databazën MySQL.
+Fokusi kryesor i këtij raporti është:
+	Organizimi i frontend-it dhe strukturimi i skedarëve të projektit.
+	Demonstrimi i flow-ve kryesore nga ndërveprimi në UI deri te databaza.
+	Trajtimi i gjendjeve loading, empty state dhe error state.
+	Rishikimi i shkurtër i kodit (code review) dhe historiku i zhvillimit në Git.
+
+2. FRONTEND-I DHE ORGANIZIMI I KODIT
+Frontend-i i projektit është organizuar në mënyrë të qartë dhe të kuptueshme, duke ndarë pamjet (PHP), shiritin e navigimit, stilizimin (style.php), logjikën e ndërfaqes dhe komunikimin asinkron (app.php), si dhe skedarët e imazheve (img/), në bashkëveprim me endpoint-et (facilities.php, login.php, register.php, logout.php) dhe shtresën e databazës (db.php).
+Struktura e projektit dhe përputhja me organizimin logjik të frontend-it paraqitet në tabelën më poshtë:
+Shtresa / Folderi logjik	Skedarët përkatës në projekt	Përshkrimi i rolit në sistem
+Pages (Faqet)	index.php, login.php, register.php	Faqja kryesore e rezervimeve dhe faqe të dedikuara për kyçje dhe regjistrim të përdoruesve
+Components (Komponentët)	navbar.php, style.php	Shiriti global i navigimit (Menu, Fushat, Login, gjendja e sesionit, menu mobile) dhe rregullat vizuale CSS
+Services & State	app.php	Menaxhimi i state-it në frontend (facilitiesData, selectedFacilityId, selectedDate, selectedTime, bookedSlots), thirrjet fetch() dhe hover preview
+Routes / Endpoints	facilities.php, login.php, register.php, logout.php	Përpunimi i kërkesave HTTP (GET/POST), validimi, autentikimi me sesione dhe operacioni CRUD/rezervime
+Data & Assets	db.php, img/	Lidhja PDO me databazën qendra_sportive dhe fotografitë e fushave sportive
+
+3. DEMONSTRIMI I FLOW-VE TË PLOTA (END-TO-END)
+3.1. Flow kryesor: Rezervimi i një termini sportiv
+Flow-i i plotë i krijimit të një rezervimi ndjek këta hapa:
+1.	Veprimi i përdoruesit (User action): Përdoruesi hap index.php, përzgjedh një fushë sportive nga kartelat ose nga lista përzgjedhëse (#fusha_id), cakton datën (#data_rezervimit), zgjedh një orë të lirë nga slot-et e ditës (ose plotëson orën dhe minutat), shkruan emrin dhe klikon Konfirmo Rezervimin.
+2.	Validimi në frontend (Form validation): app.php kap ngjarjen submit të formularit (#bookingForm) dhe verifikon që emri, fusha, data dhe ora të jenë plotësuar. Nëse mungon ndonjë fushë, shfaq njoftim gabimi dhe ndalon dërgimin.
+3.	Kërkesa API (API request): Dërgohet kërkesa POST te facilities.php?action=book me format JSON (emri_perdorusit, fusha_id, data_rezervimit, ora_rezervimit).
+4.	Logjika në backend (Backend logic): facilities.php deshifron të dhënat JSON, kontrollon vlefshmërinë e parametrave, normalizon orën (HH:MM:SS) dhe gjeneron një kod unik rezervimi (REZ-...).
+5.	Operacioni në databazë (Database operation): Nëpërmjet PDO (db.php), kryhet kontroll paraprak në tabelën rezervime për të siguruar që orari nuk është i zënë nga një rezervim aktiv (jo i anuluar). Më pas ekzekutohet INSERT INTO rezervime ....
+6.	Përgjigjja API (API response): Serveri kthen përgjigjen JSON me statusin e suksesit dhe kodin e rezervimit (kodi_rezervimit), ose status gabimi (400 / 409) në rast konflikti/mungese të dhënash.
+7.	Përditësimi i UI-së (UI update): app.php përditëson kuponin e rezervimit (#confirmCodeBadge, #sumStatus), shfaq mesazhin e konfirmimit, rifreskon oraret e lira/të zëna (loadAvailability()) dhe përditëson tabelën e rezervimeve (loadReservations()).
+3.2. Flow-e të tjera funksionale të integruara
+	Shfaqja e fushave, imazheve dhe hover preview: loadFacilities() lexon fushat nga facilities.php?action=list, gjeneron kartelat me foto nga folderi img/ (duke përdorur encodeURI() për emrat me hapësira) dhe lidh ngjarjet mouseenter/mousemove/mouseleave për shfaqjen dinamike të imazhit dhe detajeve të fushës.
+	Kontrolli i disponueshmërisë dhe anulimi: Ndryshimi i fushës ose datës rifreskon slot-et e orareve nga facilities.php?action=availability, ndërsa butoni Anulo në tabelë dërgon kërkesë te facilities.php?action=cancel për ta kaluar statusin në 'Anuluar'.
+	Regjistrimi dhe kyçja e përdoruesve (register.php, login.php, navbar.php): register.php validon fushat, kontrollon nëse email-i ekziston në tabelën users, ruan fjalëkalimin të kriptuar me password_hash(..., PASSWORD_DEFAULT) dhe vendos variablat e sesionit që pasqyrohen në navbar.php dhe te forma e rezervimit.
+4. TRAJTIMI I GJENDJEVE (LOADING, EMPTY STATE, ERROR STATE)
+Për të ofruar një përvojë të qartë dhe të besueshme për përdoruesin, ndërfaqja trajton këto gjendje:
+Loading state: Gjatë ngarkimit fillestar të të dhënave, seksioni i fushave shfaq treguesin "Duke u ngarkuar..." dhe tabela e rezervimeve shfaq "Duke u ngarkuar rezervimet..." derisa të përfundojnë kërkesat asinkrone.
+Te parapamja e imazhit (hover preview), fotoja shfaqet butësisht pas ngarkimit (onload) me sfond mbështetës në rast pritjeje.
+Empty state: Kur nuk ka fusha në databazë, shfaqet njoftimi "Nuk ka fusha të regjistruara."
+Kur nuk është zgjedhur fusha ose data, paneli i orareve udhëzon përdoruesin të zgjedhë të dyja për të parë disponueshmërinë.
+Kur nuk ka rezervime për datën e përzgjedhur ose tabela është bosh, shfaqet rreshti "Nuk ka rezervime për t’u shfaqur."
+Error state: Në frontend, gabimet e validimit, gabimet HTTP (400, 409, 500) ose problemet e rrjetit kapen me try/catch dhe shfaqen qartë te kontejneri #message ose brenda listës, duke përdorur escapeHtml() për shmangien e XSS.
+Në backend, blloqet try/catch (Throwable $e) parandalojnë shfaqjen e gabimeve të pakontrolluara dhe kthejnë mesazhe të strukturuara JSON ose njoftime të qarta në formular.
+5. CODE REVIEW I SHKURTËR
+Pjesa e analizuar: Ngarkimi dhe renderimi i fushave në app.php
+ 
+Çfarë u përmirësua gjatë rishikimit të kodit:
+1.	Siguria (XSS & path me hapësira): Të gjitha vlerat dinamike që futen në HTML kalojnë përmes escapeHtml(), ndërsa shtigjet e fotove me hapësira (p.sh. img/Fusha e Futbollit A.jpg) enkodohen me encodeURI().
+2.	Rezilienca ndaj gabimeve të sintaksës dhe përgjigjeve HTTP: Kontrollohet si res.ok ashtu edhe data.error, ndërsa sintaksa e funksioneve dhe event listener-ave u unifikua për të shmangur gabime SyntaxError që bllokonin ngarkimin fillestar të faqes.
+3.	Përputhshmëria me skemën e databazës: Në backend (facilities.php dhe register.php), u adresuan mospërputhjet e emrave të çelësave primarë (id vs fusha_id / user_id) dhe u verifikua parandalimi i rezervimit të dyfishtë në të njëjtin slot kohor.
+
+Pika për përmirësim të mëtejshëm (Next steps):
+	Shtimi i validimit të rolit/sesionit në endpoint-et e rezervimeve (facilities.php) sipas nevojës së biznesit, si dhe mbrojtje shtesë (p.sh. CSRF token për formularët POST).
+
+HISTORIKU I ZHVILLIMIT NË GITHUB
+Gjatë zhvillimit të projektit nëGithub, puna ka ecur në faza të qarta — nga dokumentacioni fillestar dhe testimi në Postman, te ndërtimi i API-së dhe i ndërfaqes së rezervimeve, deri te rivendosja dhe rifreskimi i skedarëve të sport_system: 
+	Dokumentacioni fillestar dhe testimi API:
+o	Add technical report for sports management system (README.md)
+o	Postman (My Collection.postman_collection.json)
+o	Shtimi i Raportit 2 (backend/document-sport)
+	Rivendosja, integrimi dhe përditësimi i kodeve:
+o	Rivendosja e file-ve riperditesimi i kodeve sport_system — përditësimi i strukturës dhe kodeve të sport_system, skedarit api.php, dokumentacionit (READ.me, Sistemi per menaxhimin e qendrave sportive.docx) dhe zgjidhja e problemeve të integrimit, sintaksës dhe pyetjeve mbi databazën.
+
+PËRFUNDIM
+Në këtë fazë të tretë, projekti Sistemi për Menaxhimin e Qendrave Sportive (sport_system) filloi të punojë si një sistem i plotë dhe i lidhur mirë nga pamja e përdoruesit deri te databaza MySQL.
+Gjatë kësaj pune:
+	Ndamë më qartë faqet, menunë e navigimit (navbar.php), stilet (style.php) dhe logjikën e faqeve me JavaScript (app.php).
+	Lidhëm veprimet e përdoruesit (zgjedhja e fushës, datës dhe orës, rezervimet dhe anulimet) me backend-in PHP (facilities.php, login.php, register.php) dhe databazën.
+	Shtuam mesazhe dhe pamje të qarta kur të dhënat po ngarkohen, kur nuk ka të dhëna ose kur ndodh ndonjë gabim.
+	Rishikuam kodin kryesor (loadFacilities()), rregulluam gabimet që bllokonin faqen dhe përditësuam gjendjen e punës në GitHub.
+RAPORTI 4 TEKNIK
+Testimi, siguria, deployment dhe
+versioni final
+
+1.HYRJE
+Në këtë fazë fokusi nuk ka qenë shtimi i moduleve të reja eksperimentale, por garantimi që kërkesat funksionale dhe kërkesat jofunksionale të përcaktuara në Raportin 1 të jenë të stabilizuara, të testuara dhe të mbrojtura në të gjitha shtresat e sistemit:
+Unifikimi i ndërfaqes dhe komponentëve: Të gjitha faqet kryesore (index.php, trainers.php, rezervo.php, login.php, register.php) përdorin një sistem të përbashkët dizajni përmes style.php dhe shiritit të navigimit navbar.php, me pamje të ngrohtë, të pastër dhe të përshtatshme për desktop dhe mobil.
+Stabilizimi i logjikës së rezervimeve: Fluksi i rezervimit në rezervo.php dhe facilities.php verifikon disponueshmërinë në kohë reale, parandalon rezervimet e dyfishta në të njëjtin orar dhe mundëson përzgjedhjen opsionale të trajnerit.
+Integriteti i të dhënave dhe lidhja PDO: Komunikimi me databazën qendra_sportive kryhet përmes db.php me prepared statements, duke ruajtur integritetin referencial dhe trajtimin e kontrolluar të përjashtimeve.
+
+2. STRATEGJIA E TESTIMIT DHE RASTET TESTUESE (TEST CASES)
+Për të verifikuar përmbushjen e kritereve të pranimit (KF-01 deri KF-12 dhe KJF-01 deri KJF-07), është kryer testim i strukturuar manual dhe testim i formularëve/endpoint-eve në backend. Testet mbulojnë si rrjedhat normale të përdorimit, ashtu edhe rastet kufitare dhe tentimet për veprime të paautorizuara.
+
+ID	Skenari i Testimit	Veprimi / Të dhënat hyrëse	Rezultati i Pritur	Statusi
+T01	Login me kredenciale të sakta (KF-02)	Email i regjistruar dhe fjalëkalim i saktë në login.php	Përdoruesi autentikohet me password_verify(), krijohet sesioni dhe ridrejtohet sipas rolit.	PASS
+T02	Login me fjalëkalim të gabuar (KF-02, KJF-07)	Email valid + fjalëkalim i pasaktë në login.php	Kthehet gabim i kontrolluar; nuk krijohet sesion aktiv dhe nuk ekspozohen detaje teknike.	PASS
+T03	Regjistrim me email ekzistues ose fusha bosh (KF-01)	Dërgimi i formës në register.php me email të përdorur më parë ose fushë të zbrazët	Kërkesa refuzohet nga validimi në backend; shfaqet njoftim i qartë për përdoruesin.	PASS
+T04	Krijim rezervimi pa emër ose orar të plotësuar (KF-06, KJF-05)	Submit në rezervo.php / facilities.php me fushën e emrit ose datës bosh	Request refuzohet nga validimi; asnjë regjistrim i paplotë nuk ruhet në databazë.	PASS
+T05	Parandalimi i rezervimit të dyfishtë (KF-07)	Tentim rezervimi për të njëjtën fushë, datë dhe orë që ka një rezervim 'Aktiv'	Sistemi refuzon rezervimin konfliktues (HTTP 409 / mesazh paralajmërues) dhe ruan integritetin.	PASS
+T06	Rezervim i suksesshëm me dhe pa trajner (KF-06, KF-11)	Zgjedhja e fushës, datës/orës dhe testim me 'Pa trajner' dhe me trajner të caktuar	Rezervimi ruhet me kod unik REZ-..., slot-i kalon si i zënë dhe kuponi përditësohet.	PASS
+T07	Anulimi i rezervimit dhe lirimi i orarit (KF-08, KF-12)	Klikimi i butonit 'Anulo' për një rezervim aktiv	Statusi kalon në 'Anuluar' dhe orari rishfaqet i disponueshëm për rezervime të reja.	PASS
+T08	Autorizimi sipas rolit – Klient vs Admin (KJF-02)	Përdorues me rol Klient tenton të hapë panelin administrativ ose veprime të tjera	Kërkesa refuzohet si e paautorizuar në backend.	PASS
+T09	Rast kufitar: Filtrim me sport ose datë pa rezultate	Filtrimi në index.php?sport=SportInexistent ose datë pa rezervime	Nuk shfaqet gabim PHP/SQL; shfaqet gjendja e pastër Empty State me mesazh informues.	PASS
+T10	Rast kufitar: Përshtatja në ekran mobil (KJF-03)	Testimi i faqeve kryesore në gjerësi 360px dhe 1366px	Menuja dhe formularët përshtaten pa prerje teksti dhe pa humbje të funksioneve.	PASS
+
+3. GABIMET REALE TË ZBULUARA GJATË TESTIMIT DHE RREGULLIMET
+Gjatë testimit integrues (nga Raporti 3 në Raportin 4) u zbuluan disa gabime konkrete në përputhshmërinë e databazës, validimin dhe ndërfaqen e përdoruesit, të cilat u analizuan dhe u rregulluan plotësisht:
+ID	Gabimi i Zbuluar (Bug)	Analiza e Shkakut	Zgjidhja e Implementuar
+B01	Gabim SQL: Unknown column 'lloji_sportit' gjatë hapjes së trainers.php	Struktura e kolonave në tabelën trainers përdorte emërtime të ndryshme për llojin e sportit dhe përvojën krahasuar me tabelën facilities.	U shtua inspektimi dinamik i skemës (DESCRIBE trainers) në trainers.php për të lexuar emrat realë të kolonave (sporti / lloji_sportit / specializimi) pa shkaktuar gabim fatal.
+B02	Deformimi i kornizave të përzgjedhjes së rolit (Klient / Admin) në register.php	Elementi <span class="role-box"> brenda CSS Grid sillej si element inline dhe nuk merrte gjerësinë e plotë të kolonës, duke nxjerrë tekstin jashtë kornizës.	U rregullua CSS Grid me repeat(2, minmax(0, 1fr)) dhe .role-box u konfigurua me display: flex; flex-direction: column; width: 100%;, duke eliminuar deformimin.
+B03	Mungesa e kontrastit (tekst i bardhë mbi kartë të bardhë) në trainers.php dhe rezervo.php	Pas migrimit të dizajnit në temën e çelët të ngrohtë, rregullat e vjetra të stilit të errët mbishkruanin ngjyrën e tekstit të kartave dhe etiketave.	U unifikua paleta e ngjyrave në style.php (#f6f3ec sfond krem, #ffffff kartë, #1f6f54 smerald, #292524 tekst) dhe u pastruan rregullat konfliktuese.
+B04	Mospërputhje e emrave të çelësave primarë dhe fushave të POST-it në auth/booking	Disa forma dërgonin emrin e fushës si password ose fjalekalimi, ndërsa tabelat përdornin id ose user_id / fusha_id.	U standardizua pranimi i parametrave në backend (login.php, register.php, facilities.php) dhe u rregullua renditja e linqeve në navbar.php.
+
+4. SIGURIA DHE KONFIGURIMI I SISTEMIT
+Në përputhje me kërkesat jofunksionale, janë aplikuar kontrollet themelore të sigurisë në nivel të kodit, sesioneve dhe konfigurimit të projektit:
+Fusha e Sigurisë	Statusi	Mekanizmi i Zbatuar në Projekt
+Fjalëkalimet (KJF-01)	Zbatuar	Fjalëkalimet nuk ruhen asnjëherë në plain text. Gjatë regjistrimit përdoret password_hash($password, PASSWORD_DEFAULT) dhe gjatë kyçjes password_verify().
+Mbrojtja nga SQL Injection (KJF-06)	Zbatuar	Të gjitha pyetësorët SQL në db.php, login.php, register.php, rezervo.php dhe facilities.php përdorin PDO Prepared Statements me parametra të lidhur.
+Mbrojtja nga XSS	Zbatuar	Çdo vlerë e futur nga përdoruesi ose e lexuar nga databaza pastrohet me htmlspecialchars(..., ENT_QUOTES, 'UTF-8') në PHP dhe escapeHtml() në JavaScript.
+Validimi i Input-it (KJF-05)	Zbatuar	Validimi nuk mbështetet vetëm në HTML5, por verifikohet në PHP (fushat e detyrueshme bosh, formati i email-it me filter_var, gjatësia e fjalëkalimit dhe formati i orës/datës).
+Autorizimi dhe Sesionet (KJF-02)	Zbatuar	Pas kyçjes thirret session_regenerate_id(true). Faqet dhe veprimet e mbrojtura verifikojnë në backend $_SESSION['user_id'] dhe rolin ($_SESSION['roli']).
+Secrets & Konfigurimi (KJF-08)	Zbatuar	Parametrat e lidhjes me MySQL izolohen në skedarin db.php (i përjashtuar nga Git përmes .gitignore); projekti nuk përdor API keys të jashtme të ekspozuara në kod.
+
+5. DEPLOYMENT, AMBIENTI I EKZEKUTIMIT DHE UDHËZIMET E INSTALIMIT
+Aplikacioni “Sistemi për Menaxhimin e Qendrave Sportive” (sport_system) është ndërtuar mbi arkitekturën standarde PHP 8 + MySQL/MariaDB pa varësi nga librari të jashtme të rënda, çka e bën të gatshëm si për publikim në hosting web, ashtu edhe për ekzekutim të riprodhueshëm në mjedisin e vlerësimit.
+Dokumentimi i Deployment-it dhe Riprodhueshmërisë
+	Publikimi në Hosting Web (URL Live): Projekti është strukturuar me shtigje relative dhe lidhje të konfigurueshme në db.php, duke mundësuar ngarkimin e drejtpërdrejtë në public_html të çdo hosting-u PHP/MySQL dhe importimin e databazës qendra_sportive përmes phpMyAdmin.
+	Ekzekutimi i Riprodhueshëm (në rast demonstrimi offline ose në server lokal): Për vlerësim të menjëhershëm pa varësi nga interneti, sistemi ekzekutohet plotësisht përmes paketës XAMPP (Apache + MySQL) sipas hapave më poshtë.
+5.1 Varësitë dhe Kërkesat e Sistemit
+	Server Web & PHP: Apache 2.4+ me PHP 8.0 ose më të ri (ekstensionet pdo, pdo_mysql dhe session të aktivizuara).
+	Sistemi i Bazës së të Dhënave: MySQL 8.0+ ose MariaDB 10.4+ (databaza e emërtuar qendra_sportive).
+	Shfletuesi & Frontend: HTML5, CSS3 dhe JavaScript (ES6+), të testuara në Google Chrome dhe Microsoft Edge.
+
+6. LISTA E FUNDIT E PUNËVE PARA PREZANTIMIT FINAL
+Para dorëzimit përfundimtar dhe mbrojtjes së projektit janë planifikuar vetëm kontrollet e fundit përmbyllëse, pa prekur stabilitetin e moduleve ekzistuese:
+Prioriteti	Detyra e Mbetur	Përshkrimi	Statusi
+I lartë	Rishikimi final i panelit administrativ	Verifikimi i shfaqjes së listës së rezervimeve dhe statusit të pagesave për rolin Admin/Punonjës.	Në përfundim
+I lartë	Testimi përfundimtar i konflikteve të orarit	Kryerja e testimit final me dy shfletues njëkohësisht për rezervimin e të njëjtës fushë në të njëjtin orar.	Në përfundim
+I mesëm	Përgatitja e të dhënave demonstruese	Regjistrimi i llogarive shembull (Admin dhe Klient) dhe disa rezervimeve reale për demonstrim gjatë prezantimit.	Planifikuar
+I mesëm	Përditësimi final i README.md & GitHub	Dokumentimi i URL-së së deployment-it, kredencialeve testuese dhe skemës përfundimtare të databazës në GitHub.	Planifikuar
+
+7. PËRFUNDIM
+Në këtë fazë të katërt, aplikacioni “Sistemi për Menaxhimin e Qendrave Sportive” (sport_system) ka arritur nivelin e versionit beta të stabilizuar dhe të gatshëm për dorëzim final. Të gjitha rrjedhat kryesore autentikimi dhe regjistrimi me role, shfletimi i hapësirave sportive dhe trajnerëve, kontrolli i disponueshmërisë së orareve dhe krijimi/anulimi i rezervimeve janë verifikuar përmes rasteve testuese, gabimet e zbuluara janë rregulluar dhe kontrollet themelore të sigurisë janë zbatuar në backend dhe në databazën MySQL.
