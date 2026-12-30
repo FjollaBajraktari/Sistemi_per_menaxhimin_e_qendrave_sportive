@@ -1,151 +1,219 @@
 <?php
-if (session_status() === PHP_SESSION_NONE) {
-    session_start();
+require_once __DIR__ . '/auth.php';
+
+$currentPage = basename((string)($_SERVER['PHP_SELF'] ?? ''));
+$currentTab  = strtolower(trim((string)($_GET['tab'] ?? '')));
+$isLoggedIn  = auth_is_logged_in();
+$isAdmin     = auth_is_admin();
+
+$isZoneTab   = ($currentPage === 'index.php' && in_array($currentTab, ['zone', 'fushat', 'zonemap'], true));
+$isHomeTab   = ($currentPage === 'index.php' && !$isZoneTab);
+
+$pageLabels = [
+    'trainers.php'   => 'Trajnerët',
+    'login.php'      => 'Kyçu',
+    'register.php'   => 'Krijo llogari',
+    'admin.php'      => 'Admin',
+    'rezervo.php'    => 'Rezervo',
+    'facilities.php' => 'Zone Map & Fushat',
+];
+
+if (isset($navBrandLabel) && is_string($navBrandLabel) && trim($navBrandLabel) !== '') {
+    $brandTagText = trim($navBrandLabel);
+} elseif ($isZoneTab) {
+    $brandTagText = 'Zone Map & Fushat';
+} elseif ($currentPage === 'index.php') {
+    $brandTagText = 'Ballina';
+} else {
+    $brandTagText = $pageLabels[$currentPage] ?? 'Ballina';
 }
 
-$currentPage = basename((string)($_SERVER['PHP_SELF'] ?? 'index.php'));
-$isLoggedIn = !empty($_SESSION['user_id']);
-$userRole = strtolower(trim((string)($_SESSION['roli'] ?? $_SESSION['role'] ?? '')));
-$userName = (string)($_SESSION['emri'] ?? $_SESSION['username'] ?? $_SESSION['email'] ?? '');
+if (!function_exists('nav_icon')) {
+    function nav_icon(string $name): string
+    {
+        return match ($name) {
+            'brand' => '<svg class="nav-ico nav-ico-brand" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 3a14 14 0 0 0 0 18"/><path d="M3.6 9h16.8"/><path d="M3.6 15h16.8"/></svg>',
+            'home' => '<svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V20h14V9.5"/></svg>',
+            'zone' => '<svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18 3 20V6l6-2 6 2 6-2v14l-6 2-6-2Z"/><path d="M9 4v14"/><path d="M15 6v14"/></svg>',
+            'trainers' => '<svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>',
+            'admin' => '<svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 4 7v6c0 5 3.4 8.2 8 9 4.6-.8 8-4 8-9V7l-8-4Z"/><path d="m9.5 12 1.7 1.7 3.5-3.5"/></svg>',
+            'login' => '<svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><path d="M10 17l5-5-5-5"/><path d="M15 12H3"/></svg>',
+            'register' => '<svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M19 8v6"/><path d="M16 11h6"/></svg>',
+            'logout' => '<svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5"/><path d="M21 12H9"/></svg>',
+            'reserve' => '<svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4"/><path d="M8 2v4"/><path d="M3 10h18"/></svg>',
+            default => '<svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/></svg>',
+        };
+    }
+}
+
+$brandIconKey = match ($brandTagText) {
+    'Zone Map & Fushat' => 'zone',
+    'Trajnerët'         => 'trainers',
+    'Kyçu'              => 'login',
+    'Krijo llogari'     => 'register',
+    'Admin'             => 'admin',
+    'Rezervo'           => 'reserve',
+    default             => 'home',
+};
 ?>
-<header class="site-nav-wrap">
-    <nav class="site-nav" aria-label="Navigimi kryesor">
-        <a href="index.php" class="nav-brand">Qendra Sportive</a>
-
-        <div class="nav-right-group">
-            <div class="nav-links">
-                <a href="index.php" class="nav-link <?= $currentPage === 'index.php' ? 'active' : '' ?>">Fushat</a>
-                <a href="trainers.php" class="nav-link <?= $currentPage === 'trainers.php' ? 'active' : '' ?>">Trajnerët</a>
-                <?php if ($isLoggedIn): ?>
-                    <a href="rezervo.php" class="nav-link <?= $currentPage === 'rezervo.php' ? 'active' : '' ?>">Rezervo</a>
-                    <?php if ($userRole === 'admin' || $userRole === 'administrator'): ?>
-                        <a href="admin.php" class="nav-link <?= $currentPage === 'admin.php' ? 'active' : '' ?>">Admin</a>
-                    <?php endif; ?>
-                <?php endif; ?>
-            </div>
-
-            <div class="nav-auth">
-                <?php if ($isLoggedIn): ?>
-                    <?php if ($userName !== ''): ?>
-                        <span class="nav-user"><?= htmlspecialchars($userName, ENT_QUOTES, 'UTF-8') ?></span>
-                    <?php endif; ?>
-                    <a href="logout.php" class="nav-btn-outline">Dil</a>
-                <?php else: ?>
-                    <a href="login.php" class="nav-btn-outline">Kyçu</a>
-                    <a href="register.php" class="nav-btn-solid">Regjistrohu</a>
-                <?php endif; ?>
-            </div>
-        </div>
-    </nav>
-</header>
-
 <style>
-    .site-nav-wrap {
-        background-color: #ffffff;
-        border-bottom: 1px solid #e5dfd3;
+    .site-navbar {
         position: sticky;
         top: 0;
-        z-index: 100;
+        z-index: 900;
+        background-color: #081b12;
+        border-bottom: 1px solid #235c40;
+        backdrop-filter: blur(8px);
     }
-
-    .site-nav-wrap a {
-        text-decoration: none !important;
-    }
-
-    .site-nav {
-        max-width: 1180px;
+    .site-navbar-inner {
+        max-width: 1200px;
         margin: 0 auto;
-        padding: 12px 18px;
+        padding: 12px 20px;
         display: flex;
-        flex-wrap: wrap;
         align-items: center;
         justify-content: space-between;
         gap: 16px;
+        flex-wrap: wrap;
     }
-
-    .nav-brand {
-        font-size: 1.15rem;
+    .site-brand {
+        display: inline-flex;
+        align-items: center;
+        gap: 10px;
+        color: #ffffff;
         font-weight: 800;
-        color: #1c1917;
-        letter-spacing: -0.01em;
+        font-size: 1.05rem;
+        text-decoration: none !important;
     }
-
-    .nav-right-group {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        gap: 14px;
-    }
-
-    .nav-links {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        gap: 6px;
-    }
-
-    .nav-link {
-        padding: 7px 12px;
+    .site-brand-logo {
+        width: 30px;
+        height: 30px;
         border-radius: 9px;
-        font-size: 0.92rem;
-        font-weight: 600;
-        color: #292524;
-        transition: all 0.15s ease;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        background: rgba(132, 204, 22, 0.16);
+        border: 1px solid #84cc16;
+        color: #a3e635;
+        flex-shrink: 0;
     }
-
-    .nav-link:hover {
-        background-color: #f6f3ec;
-        color: #1c1917;
+    .site-brand-tag {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        padding: 2px 9px;
+        border-radius: 999px;
+        background-color: rgba(132, 204, 22, 0.16);
+        border: 1px solid #84cc16;
+        color: #a3e635;
+        font-size: 0.72rem;
+        font-weight: 800;
+        letter-spacing: 0.02em;
+        white-space: nowrap;
     }
-
-    .nav-link.active {
-        background-color: #e6f2ed;
-        color: #1f6f54;
-        font-weight: 700;
-    }
-
-    .nav-auth {
+    .site-nav-actions {
         display: flex;
         align-items: center;
         gap: 8px;
+        flex-wrap: wrap;
     }
-
-    .nav-user {
-        font-size: 0.85rem;
-        font-weight: 600;
-        color: #686058;
-        padding: 4px 6px;
-    }
-
-    .nav-btn-outline {
-        padding: 7px 13px;
-        border-radius: 9px;
-        border: 1px solid #dfd8ca;
-        background-color: #ffffff;
-        color: #292524;
-        font-size: 0.88rem;
-        font-weight: 600;
-        transition: all 0.15s ease;
-    }
-
-    .nav-btn-outline:hover {
-        background-color: #f6f3ec;
-    }
-
-    .nav-btn-solid {
-        padding: 7px 14px;
-        border-radius: 9px;
-        border: 1px solid #1f6f54;
-        background-color: #1f6f54;
+    .nav-link-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 8px 14px;
+        border-radius: 10px;
+        border: 1px solid #235c40;
+        background-color: #123524;
         color: #ffffff;
         font-size: 0.88rem;
         font-weight: 700;
+        text-decoration: none !important;
         transition: all 0.15s ease;
     }
-
-    .nav-btn-solid:hover {
-        background-color: #175641;
-        border-color: #175641;
+    .nav-link-pill:hover {
+        border-color: #86efac;
+        color: #86efac;
+    }
+    .nav-link-pill.active {
+        background-color: rgba(134, 239, 172, 0.16);
+        border-color: #86efac;
+        color: #86efac;
+        box-shadow: inset 0 -2px 0 #84cc16;
+    }
+    .nav-btn-lime {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 8px 15px;
+        border-radius: 10px;
+        border: 1px solid #a3e635;
+        background-color: #84cc16;
+        color: #07170e;
+        font-size: 0.88rem;
+        font-weight: 800;
+        text-decoration: none !important;
+        transition: all 0.15s ease;
+    }
+    .nav-btn-lime:hover {
+        background-color: #65a30d;
+        border-color: #bef264;
         color: #ffffff;
     }
+    .nav-btn-lime.active {
+        outline: 2px solid #bef264;
+        outline-offset: 1px;
+    }
+    .nav-ico {
+        width: 15px;
+        height: 15px;
+        flex-shrink: 0;
+    }
+    .site-brand-tag .nav-ico {
+        width: 12px;
+        height: 12px;
+    }
+    .nav-ico-brand {
+        width: 17px;
+        height: 17px;
+    }
 </style>
+
+<header class="site-navbar">
+    <div class="site-navbar-inner">
+        <a href="index.php?tab=ballina" class="site-brand">
+            <span class="site-brand-logo"><?= nav_icon('brand') ?></span>
+            <span>Qendra Sportive</span>
+            <span id="navBrandTag" class="site-brand-tag">
+                <?= nav_icon($brandIconKey) ?>
+                <span><?= htmlspecialchars($brandTagText, ENT_QUOTES, 'UTF-8') ?></span>
+            </span>
+        </a>
+
+        <nav class="site-nav-actions" aria-label="Navigimi kryesor">
+            <a
+                id="navBallina"
+                href="index.php?tab=ballina"
+                class="nav-link-pill <?= $isHomeTab ? 'active' : '' ?>"
+            ><?= nav_icon('home') ?><span>Ballina</span></a>
+            <a
+                id="navFushat"
+                href="index.php?tab=fushat#panelFushat"
+                class="nav-link-pill <?= $isZoneTab ? 'active' : '' ?>"
+            ><?= nav_icon('zone') ?><span>Zone Map &amp; Fushat</span></a>
+            <a
+                href="trainers.php"
+                class="nav-link-pill <?= $currentPage === 'trainers.php' ? 'active' : '' ?>"
+            ><?= nav_icon('trainers') ?><span>Trajnerët</span></a>
+
+            <?php if ($isLoggedIn): ?>
+                <?php if ($isAdmin): ?>
+                    <a href="admin.php" class="nav-link-pill <?= $currentPage === 'admin.php' ? 'active' : '' ?>"><?= nav_icon('admin') ?><span>Admin</span></a>
+                <?php endif; ?>
+                <a href="logout.php" class="nav-btn-lime"><?= nav_icon('logout') ?><span>Dil</span></a>
+            <?php else: ?>
+                <a href="login.php" class="nav-link-pill <?= $currentPage === 'login.php' ? 'active' : '' ?>"><?= nav_icon('login') ?><span>Kyçu</span></a>
+                <a href="register.php" class="nav-btn-lime <?= $currentPage === 'register.php' ? 'active' : '' ?>"><?= nav_icon('register') ?><span>Krijo llogari</span></a>
+            <?php endif; ?>
+        </nav>
+    </div>
+</header>

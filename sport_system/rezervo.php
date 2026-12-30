@@ -1,11 +1,28 @@
 <?php
-if (session_status() === PHP_SESSION_NONE) {
-    session_start();
-}
+require_once __DIR__ . '/auth.php';
 require_once __DIR__ . '/db.php';
 
-$selectedFacilityId = isset($_GET['fusha_id']) ? (int)$_GET['fusha_id'] : 0;
-$selectedTrainerId  = isset($_GET['trainer_id']) ? (int)$_GET['trainer_id'] : 0;
+$userId = auth_user_id();
+$isLoggedIn = auth_is_logged_in();
+
+$currentUrl = basename((string)($_SERVER['PHP_SELF'] ?? 'rezervo.php'));
+if (!empty($_SERVER['QUERY_STRING'])) {
+    $currentUrl .= '?' . $_SERVER['QUERY_STRING'];
+}
+$safeRedirect = sanitize_redirect_target($currentUrl, 'rezervo.php');
+$loginUrl     = 'login.php?redirect=' . urlencode($safeRedirect);
+$registerUrl  = 'register.php?redirect=' . urlencode($safeRedirect);
+
+$allowedDurations = [1, 1.5, 2, 3];
+$pendingDraft = $isLoggedIn ? consume_pending_booking() : null;
+
+$selectedFacilityId = isset($_GET['fusha_id']) ? (int)$_GET['fusha_id'] : (int)($pendingDraft['fusha_id'] ?? 0);
+$selectedTrainerId  = isset($_GET['trainer_id']) ? (int)$_GET['trainer_id'] : (int)($pendingDraft['trainer_id'] ?? 0);
+$selectedTime       = isset($_GET['ora']) ? substr(trim((string)$_GET['ora']), 0, 5) : (string)($pendingDraft['ora_rezervimit'] ?? '');
+$selectedDuration   = isset($_GET['kohezgjatja']) ? (float)$_GET['kohezgjatja'] : (float)($pendingDraft['kohezgjatja'] ?? 1.0);
+if (!in_array($selectedDuration, $allowedDurations, true)) {
+    $selectedDuration = 1.0;
+}
 
 $facStmt = $pdo->query("SELECT * FROM facilities ORDER BY id ASC");
 $facilities = $facStmt ? $facStmt->fetchAll(PDO::FETCH_ASSOC) : [];
@@ -73,19 +90,14 @@ if ($activeFacility === null && !empty($facilities)) {
     $activeFacility = $facilities[0];
 }
 
-$activeTrainer = null;
-foreach ($trainers as $tr) {
-    if ((int)($tr['id'] ?? 0) === $selectedTrainerId) {
-        $activeTrainer = $tr;
-        break;
-    }
+$defaultName = trim((string)($pendingDraft['emri_klientit'] ?? ''));
+if ($defaultName === '') {
+    $defaultName = $isLoggedIn ? auth_display_name() : '';
 }
-
-$defaultName = trim((string)($_SESSION['emri_mbiemri'] ?? $_SESSION['emri'] ?? $_SESSION['username'] ?? ''));
-if ($defaultName === '' && !empty($_SESSION['user_id'])) {
+if ($defaultName === '' && $userId !== null) {
     try {
         $uStmt = $pdo->prepare("SELECT * FROM users WHERE id = :id LIMIT 1");
-        $uStmt->execute([':id' => (int)$_SESSION['user_id']]);
+        $uStmt->execute([':id' => $userId]);
         $uRow = $uStmt->fetch(PDO::FETCH_ASSOC);
         if ($uRow) {
             foreach (['emri_mbiemri', 'emri_perdorusit', 'emri', 'full_name', 'name', 'username', 'email'] as $uCol) {
@@ -101,8 +113,35 @@ if ($defaultName === '' && !empty($_SESSION['user_id'])) {
 }
 
 $defaultDate = date('Y-m-d');
+if (!empty($pendingDraft['data_rezervimit']) && preg_match('/^\d{4}-\d{2}-\d{2}$/', (string)$pendingDraft['data_rezervimit'])) {
+    $defaultDate = (string)$pendingDraft['data_rezervimit'];
+}
 $workStartHour = 8;
 $workEndHour   = 22;
+
+if (!function_exists('parseTimeToMinutes')) {
+    function parseTimeToMinutes(string $hhmm): ?int
+    {
+        if (!preg_match('/^(\d{1,2}):(\d{2})/', trim($hhmm), $m)) {
+            return null;
+        }
+        $h = (int)$m[1];
+        $min = (int)$m[2];
+        if ($h < 0 || $h > 23 || $min < 0 || $min > 59) {
+            return null;
+        }
+        return $h * 60 + $min;
+    }
+}
+
+if (!function_exists('minutesToHhMm')) {
+    function minutesToHhMm(int $minutes): string
+    {
+        $h = intdiv($minutes, 60);
+        $m = $minutes % 60;
+        return sprintf('%02d:%02d', $h, $m);
+    }
+}
 
 $successMsg = '';
 $errorMsg = '';
@@ -115,149 +154,250 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $fushaId    = (int)($_POST['fusha_id'] ?? $selectedFacilityId);
     $trainerId  = !empty($_POST['trainer_id']) ? (int)$_POST['trainer_id'] : null;
     $dataRez    = trim((string)($_POST['data_rezervimit'] ?? $_POST['data'] ?? $defaultDate));
-    $oraRez     = trim((string)($_POST['ora_rezervimit'] ?? $_POST['ora'] ?? ''));
+    $oraRez     = substr(trim((string)($_POST['ora_rezervimit'] ?? $_POST['ora'] ?? '')), 0, 5);
+    $duration   = isset($_POST['kohezgjatja']) ? (float)$_POST['kohezgjatja'] : $selectedDuration;
+    if (!in_array($duration, $allowedDurations, true)) {
+        $duration = 1.0;
+    }
+    $selectedDuration = $duration;
+    $selectedTime = $oraRez;
 
-    if ($clientName === '') {
-        $errorMsg = 'Ju lutem shkruani emrin dhe mbiemrin.';
-    } elseif ($fushaId <= 0) {
-        $errorMsg = 'Ju lutem zgjidhni një fushë sportive.';
-    } elseif ($dataRez === '') {
-        $errorMsg = 'Ju lutem zgjidhni datën e rezervimit.';
-    } elseif ($oraRez === '') {
-        $errorMsg = 'Ju lutem zgjidhni orën e rezervimit.';
+    if (!$isLoggedIn) {
+        save_pending_booking([
+            'fusha_id'        => $fushaId,
+            'trainer_id'      => $trainerId ?? 0,
+            'data_rezervimit' => $dataRez,
+            'ora_rezervimit'  => $oraRez,
+            'kohezgjatja'     => $duration,
+            'emri_klientit'   => $clientName,
+        ]);
+        header('Location: ' . $loginUrl);
+        exit;
+    }
+
+    if (!verify_csrf($_POST['csrf_token'] ?? null)) {
+        $errorMsg = 'Seanca e formularit ka skaduar. Rifreskoni faqen dhe provoni përsëri.';
     } else {
-        try {
-            $resColsStmt = $pdo->query("DESCRIBE reservations");
-            $resCols = $resColsStmt
-                ? array_map(static fn($r) => (string)($r['Field'] ?? ''), $resColsStmt->fetchAll(PDO::FETCH_ASSOC))
-                : [];
+        $startMin = parseTimeToMinutes($oraRez);
+        $endMin   = $startMin !== null ? ($startMin + (int)round($duration * 60)) : null;
+        $closeMin = ($workEndHour + 1) * 60;
 
-            $resColsLower = array_map('strtolower', $resCols);
+        if ($clientName === '') {
+            $errorMsg = 'Ju lutem shkruani emrin dhe mbiemrin.';
+        } elseif ($fushaId <= 0) {
+            $errorMsg = 'Ju lutem zgjidhni një fushë sportive.';
+        } elseif ($dataRez === '' || !preg_match('/^\d{4}-\d{2}-\d{2}$/', $dataRez)) {
+            $errorMsg = 'Ju lutem zgjidhni një datë të vlefshme.';
+        } elseif ($startMin === null || $endMin === null) {
+            $errorMsg = 'Ju lutem zgjidhni një orë të vlefshme.';
+        } elseif ($startMin < $workStartHour * 60 || $endMin > $closeMin) {
+            $errorMsg = 'Intervali i zgjedhur del jashtë orarit të punës (08:00 – 23:00).';
+        } else {
+            $inTx = false;
+            try {
+                $resColsStmt = $pdo->query("DESCRIBE reservations");
+                $resCols = $resColsStmt
+                    ? array_map(static fn($r) => (string)($r['Field'] ?? ''), $resColsStmt->fetchAll(PDO::FETCH_ASSOC))
+                    : [];
+                $resColsLower = array_map('strtolower', $resCols);
 
-            // Kod determinist bazuar në kombinimin e plotë të rezervimit:
-            // Nëse të gjitha këto janë të njëjta -> i njëjti kod (nuk bëhet duplikat).
-            // Nëse ndryshon fusha, trajneri, data ose ora -> gjenerohet kod i ri (ruhet versioni i ri).
-            $signature = implode('|', [
-                mb_strtolower($clientName, 'UTF-8'),
-                (string)$fushaId,
-                (string)($trainerId ?? 0),
-                $dataRez,
-                substr($oraRez, 0, 5),
-            ]);
-            $bookingCode = 'REZ-' . strtoupper(substr(hash('sha256', $signature), 0, 10));
+                $findCol = static function (array $candidates) use ($resCols, $resColsLower): ?string {
+                    foreach ($candidates as $cand) {
+                        $idx = array_search(strtolower($cand), $resColsLower, true);
+                        if ($idx !== false) {
+                            return $resCols[$idx];
+                        }
+                    }
+                    return null;
+                };
 
-            $codeCol = null;
-            foreach (['kodi', 'kodi_rezervimit', 'code', 'reservation_code'] as $candCode) {
-                $idx = array_search($candCode, $resColsLower, true);
-                if ($idx !== false) {
-                    $codeCol = $resCols[$idx];
-                    break;
-                }
-            }
+                $fushaCol  = $findCol(['fusha_id', 'facility_id', 'id_fushes']);
+                $dataCol   = $findCol(['data_rezervimit', 'data', 'date']);
+                $oraCol    = $findCol(['ora_rezervimit', 'ora_fillimit', 'ora', 'time']);
+                $endCol    = $findCol(['ora_mbarimit', 'end_time']);
+                $durCol    = $findCol(['kohezgjatja', 'ore', 'duration_hours']);
+                $statusCol = $findCol(['statusi', 'status']);
+                $codeCol   = $findCol(['kodi', 'kodi_rezervimit', 'code', 'reservation_code']);
 
-            // Kontrollojmë nëse ekziston tashmë i njëjti rezervim (përmes kodit ose fushave kryesore)
-            $alreadyExists = false;
-            if ($codeCol !== null) {
-                $chkStmt = $pdo->prepare("SELECT id FROM reservations WHERE `{$codeCol}` = :code LIMIT 1");
-                $chkStmt->execute([':code' => $bookingCode]);
-                $alreadyExists = (bool)$chkStmt->fetchColumn();
-            } else {
-                $fushaCol = null;
-                foreach (['fusha_id', 'facility_id', 'id_fushes'] as $c) {
-                    $i = array_search($c, $resColsLower, true);
-                    if ($i !== false) { $fushaCol = $resCols[$i]; break; }
-                }
-                $dataCol = null;
-                foreach (['data_rezervimit', 'data', 'date'] as $c) {
-                    $i = array_search($c, $resColsLower, true);
-                    if ($i !== false) { $dataCol = $resCols[$i]; break; }
-                }
-                $oraCol = null;
-                foreach (['ora_rezervimit', 'ora', 'time'] as $c) {
-                    $i = array_search($c, $resColsLower, true);
-                    if ($i !== false) { $oraCol = $resCols[$i]; break; }
-                }
-                $nameCol = null;
-                foreach (['emri_klientit', 'emri_perdorusit', 'emri_mbiemri', 'klienti', 'emri'] as $c) {
-                    $i = array_search($c, $resColsLower, true);
-                    if ($i !== false) { $nameCol = $resCols[$i]; break; }
-                }
+                $oraFillSql = minutesToHhMm($startMin) . ':00';
+                $oraMbarSql = minutesToHhMm($endMin) . ':00';
 
+                $pdo->beginTransaction();
+                $inTx = true;
+
+                $hasOverlap = false;
                 if ($fushaCol && $dataCol && $oraCol) {
-                    $sql = "SELECT id FROM reservations WHERE `{$fushaCol}` = ? AND `{$dataCol}` = ? AND LEFT(`{$oraCol}`, 5) = ?";
-                    $params = [$fushaId, $dataRez, substr($oraRez, 0, 5)];
-                    if ($nameCol) {
-                        $sql .= " AND LOWER(TRIM(`{$nameCol}`)) = LOWER(TRIM(?))";
-                        $params[] = $clientName;
+                    if ($endCol) {
+                        $sql = "SELECT id FROM reservations
+                                WHERE `{$fushaCol}` = :fid
+                                  AND `{$dataCol}` = :dt
+                                  AND `{$oraCol}` < :end_t
+                                  AND COALESCE(`{$endCol}`, ADDTIME(`{$oraCol}`, '01:00:00')) > :start_t";
+                        if ($statusCol) {
+                            $sql .= " AND LOWER(COALESCE(`{$statusCol}`, '')) NOT LIKE '%anul%'
+                                      AND LOWER(COALESCE(`{$statusCol}`, '')) NOT LIKE '%cancel%'";
+                        }
+                        $sql .= " FOR UPDATE";
+                        $ovStmt = $pdo->prepare($sql);
+                        $ovStmt->execute([
+                            ':fid'     => $fushaId,
+                            ':dt'      => $dataRez,
+                            ':end_t'   => $oraMbarSql,
+                            ':start_t' => $oraFillSql,
+                        ]);
+                        $hasOverlap = (bool)$ovStmt->fetchColumn();
+                    } else {
+                        $sql = "SELECT `{$oraCol}` AS t_start" . ($durCol ? ", `{$durCol}` AS dur" : "") . "
+                                FROM reservations
+                                WHERE `{$fushaCol}` = :fid AND `{$dataCol}` = :dt";
+                        if ($statusCol) {
+                            $sql .= " AND LOWER(COALESCE(`{$statusCol}`, '')) NOT LIKE '%anul%'
+                                      AND LOWER(COALESCE(`{$statusCol}`, '')) NOT LIKE '%cancel%'";
+                        }
+                        $sql .= " FOR UPDATE";
+                        $ovStmt = $pdo->prepare($sql);
+                        $ovStmt->execute([':fid' => $fushaId, ':dt' => $dataRez]);
+                        foreach ($ovStmt->fetchAll(PDO::FETCH_ASSOC) as $r) {
+                            $exStart = parseTimeToMinutes((string)($r['t_start'] ?? ''));
+                            if ($exStart === null) continue;
+                            $exDur = isset($r['dur']) && is_numeric($r['dur']) ? (float)$r['dur'] : 1.0;
+                            $exEnd = $exStart + (int)round($exDur * 60);
+                            if ($exStart < $endMin && $exEnd > $startMin) {
+                                $hasOverlap = true;
+                                break;
+                            }
+                        }
                     }
-                    $sql .= " LIMIT 1";
-                    $chkStmt = $pdo->prepare($sql);
-                    $chkStmt->execute($params);
-                    $alreadyExists = (bool)$chkStmt->fetchColumn();
-                }
-            }
-
-            if ($alreadyExists) {
-                $successMsg = 'Ky rezervim është tashmë i regjistruar (nuk u krijua duplikat).';
-            } else {
-                $insertMap = [];
-                foreach ($resCols as $col) {
-                    $lc = strtolower($col);
-                    if (in_array($lc, ['emri_klientit', 'emri_perdorusit', 'emri_mbiemri', 'klienti', 'emri'], true)) {
-                        $insertMap[$col] = $clientName;
-                    } elseif (in_array($lc, ['fusha_id', 'facility_id', 'id_fushes'], true)) {
-                        $insertMap[$col] = $fushaId;
-                    } elseif (in_array($lc, ['trainer_id', 'trajneri_id', 'id_trajnerit'], true) && $trainerId !== null) {
-                        $insertMap[$col] = $trainerId;
-                    } elseif (in_array($lc, ['data_rezervimit', 'data', 'date'], true)) {
-                        $insertMap[$col] = $dataRez;
-                    } elseif (in_array($lc, ['ora_rezervimit', 'ora', 'time'], true) && $oraRez !== '') {
-                        $insertMap[$col] = $oraRez;
-                    } elseif (in_array($lc, ['kodi', 'kodi_rezervimit', 'code', 'reservation_code'], true)) {
-                        $insertMap[$col] = $bookingCode;
-                    } elseif ($lc === 'statusi' || $lc === 'status') {
-                        $insertMap[$col] = 'Në pritje';
-                    } elseif ($lc === 'user_id' && !empty($_SESSION['user_id'])) {
-                        $insertMap[$col] = (int)$_SESSION['user_id'];
-                    }
                 }
 
-                if (!empty($insertMap)) {
-                    $colsSql = implode(', ', array_map(static fn($c) => "`{$c}`", array_keys($insertMap)));
-                    $valsSql = implode(', ', array_fill(0, count($insertMap), '?'));
-                    $insStmt = $pdo->prepare("INSERT INTO reservations ({$colsSql}) VALUES ({$valsSql})");
-                    $insStmt->execute(array_values($insertMap));
-                    $successMsg = 'Rezervimi u regjistrua me sukses!';
+                if ($hasOverlap) {
+                    $pdo->rollBack();
+                    $inTx = false;
+                    $errorMsg = 'Ky interval (' . minutesToHhMm($startMin) . ' – ' . minutesToHhMm($endMin) . ') bie ndesh me një rezervim ekzistues.';
                 } else {
-                    $errorMsg = 'Struktura e tabelës reservations nuk u njoh.';
+                    $signature = implode('|', [
+                        mb_strtolower($clientName, 'UTF-8'),
+                        (string)$fushaId,
+                        (string)($trainerId ?? 0),
+                        $dataRez,
+                        minutesToHhMm($startMin),
+                        (string)$duration,
+                    ]);
+                    $bookingCode = 'REZ-' . strtoupper(substr(hash('sha256', $signature), 0, 10));
+
+                    $alreadyExists = false;
+                    if ($codeCol !== null) {
+                        $chkStmt = $pdo->prepare("SELECT id FROM reservations WHERE `{$codeCol}` = :code LIMIT 1 FOR UPDATE");
+                        $chkStmt->execute([':code' => $bookingCode]);
+                        $alreadyExists = (bool)$chkStmt->fetchColumn();
+                    }
+
+                    if ($alreadyExists) {
+                        $pdo->commit();
+                        $inTx = false;
+                        $successMsg = 'Ky rezervim është tashmë i regjistruar (nuk u krijua duplikat).';
+                    } else {
+                        $insertMap = [];
+                        foreach ($resCols as $col) {
+                            $lc = strtolower($col);
+                            if (in_array($lc, ['emri_klientit', 'emri_perdorusit', 'emri_mbiemri', 'klienti', 'emri'], true)) {
+                                $insertMap[$col] = $clientName;
+                            } elseif (in_array($lc, ['fusha_id', 'facility_id', 'id_fushes'], true)) {
+                                $insertMap[$col] = $fushaId;
+                            } elseif (in_array($lc, ['trainer_id', 'trajneri_id', 'id_trajnerit'], true) && $trainerId !== null) {
+                                $insertMap[$col] = $trainerId;
+                            } elseif (in_array($lc, ['data_rezervimit', 'data', 'date'], true)) {
+                                $insertMap[$col] = $dataRez;
+                            } elseif (in_array($lc, ['ora_rezervimit', 'ora_fillimit', 'ora', 'time'], true)) {
+                                $insertMap[$col] = $oraFillSql;
+                            } elseif (in_array($lc, ['ora_mbarimit', 'end_time'], true)) {
+                                $insertMap[$col] = $oraMbarSql;
+                            } elseif (in_array($lc, ['kohezgjatja', 'ore', 'duration_hours'], true)) {
+                                $insertMap[$col] = $duration;
+                            } elseif (in_array($lc, ['kodi', 'kodi_rezervimit', 'code', 'reservation_code'], true)) {
+                                $insertMap[$col] = $bookingCode;
+                            } elseif ($lc === 'statusi' || $lc === 'status') {
+                                $insertMap[$col] = 'Në pritje';
+                            } elseif ($lc === 'user_id' && $userId !== null) {
+                                $insertMap[$col] = $userId;
+                            }
+                        }
+
+                        if (!empty($insertMap)) {
+                            $colsSql = implode(', ', array_map(static fn($c) => "`{$c}`", array_keys($insertMap)));
+                            $valsSql = implode(', ', array_fill(0, count($insertMap), '?'));
+                            $insStmt = $pdo->prepare("INSERT INTO reservations ({$colsSql}) VALUES ({$valsSql})");
+                            $insStmt->execute(array_values($insertMap));
+                            $pdo->commit();
+                            $inTx = false;
+                            $successMsg = 'Rezervimi u regjistrua (' . minutesToHhMm($startMin) . ' – ' . minutesToHhMm($endMin) . ', ' . $duration . 'h)!';
+                        } else {
+                            $pdo->rollBack();
+                            $inTx = false;
+                            $errorMsg = 'Struktura e tabelës reservations nuk u njoh.';
+                        }
+                    }
                 }
+            } catch (Throwable $e) {
+                if ($inTx && $pdo->inTransaction()) {
+                    $pdo->rollBack();
+                }
+                error_log('Reservation error: ' . $e->getMessage());
+                $errorMsg = 'Gabim gjatë ruajtjes së rezervimit. Provoni përsëri.';
             }
-        } catch (Throwable $e) {
-            $errorMsg = 'Gabim gjatë ruajtjes së rezervimit: ' . $e->getMessage();
         }
     }
 }
 
-// Lexojmë oraret e zëna për të dhënë pamje realiste si në faqe terminesh
-$bookedMap = [];
+$bookedIntervalsMap = [];
 try {
-    $bkStmt = $pdo->query("SELECT fusha_id, data_rezervimit, ora_rezervimit, statusi FROM reservations");
-    if ($bkStmt) {
-        foreach ($bkStmt->fetchAll(PDO::FETCH_ASSOC) as $bk) {
-            $st = strtolower(trim((string)($bk['statusi'] ?? '')));
-            if (str_contains($st, 'anul') || str_contains($st, 'cancel')) {
-                continue;
-            }
-            $fid = (int)($bk['fusha_id'] ?? 0);
-            $dt  = trim((string)($bk['data_rezervimit'] ?? ''));
-            $tm  = substr(trim((string)($bk['ora_rezervimit'] ?? '')), 0, 5);
-            if ($fid > 0 && $dt !== '' && $tm !== '') {
-                $bookedMap[$fid][$dt][] = $tm;
+    $resColsStmt = $pdo->query("DESCRIBE reservations");
+    $resCols = $resColsStmt ? array_map(static fn($r) => (string)($r['Field'] ?? ''), $resColsStmt->fetchAll(PDO::FETCH_ASSOC)) : [];
+    $resColsLower = array_map('strtolower', $resCols);
+
+    $fCol = in_array('fusha_id', $resColsLower, true) ? $resCols[array_search('fusha_id', $resColsLower, true)] : (in_array('facility_id', $resColsLower, true) ? $resCols[array_search('facility_id', $resColsLower, true)] : null);
+    $dCol = in_array('data_rezervimit', $resColsLower, true) ? $resCols[array_search('data_rezervimit', $resColsLower, true)] : (in_array('data', $resColsLower, true) ? $resCols[array_search('data', $resColsLower, true)] : null);
+    $tCol = in_array('ora_rezervimit', $resColsLower, true) ? $resCols[array_search('ora_rezervimit', $resColsLower, true)] : (in_array('ora_fillimit', $resColsLower, true) ? $resCols[array_search('ora_fillimit', $resColsLower, true)] : (in_array('ora', $resColsLower, true) ? $resCols[array_search('ora', $resColsLower, true)] : null));
+    $eCol = in_array('ora_mbarimit', $resColsLower, true) ? $resCols[array_search('ora_mbarimit', $resColsLower, true)] : null;
+    $durCol = in_array('kohezgjatja', $resColsLower, true) ? $resCols[array_search('kohezgjatja', $resColsLower, true)] : null;
+    $stCol = in_array('statusi', $resColsLower, true) ? $resCols[array_search('statusi', $resColsLower, true)] : (in_array('status', $resColsLower, true) ? $resCols[array_search('status', $resColsLower, true)] : null);
+
+    if ($fCol && $dCol && $tCol) {
+        $selectCols = "`{$fCol}` AS fid, `{$dCol}` AS dt, `{$tCol}` AS tm";
+        if ($eCol) $selectCols .= ", `{$eCol}` AS end_tm";
+        if ($durCol) $selectCols .= ", `{$durCol}` AS dur";
+        if ($stCol) $selectCols .= ", `{$stCol}` AS st";
+
+        $bkStmt = $pdo->query("SELECT {$selectCols} FROM reservations");
+        if ($bkStmt) {
+            foreach ($bkStmt->fetchAll(PDO::FETCH_ASSOC) as $bk) {
+                $st = strtolower(trim((string)($bk['st'] ?? '')));
+                if (str_contains($st, 'anul') || str_contains($st, 'cancel')) {
+                    continue;
+                }
+                $fid = (int)($bk['fid'] ?? 0);
+                $dt  = trim((string)($bk['dt'] ?? ''));
+                $sMin = parseTimeToMinutes((string)($bk['tm'] ?? ''));
+                if ($fid <= 0 || $dt === '' || $sMin === null) continue;
+
+                $eMin = isset($bk['end_tm']) ? parseTimeToMinutes((string)$bk['end_tm']) : null;
+                if ($eMin === null || $eMin <= $sMin) {
+                    $dur = (isset($bk['dur']) && is_numeric($bk['dur'])) ? (float)$bk['dur'] : 1.0;
+                    $eMin = $sMin + (int)round($dur * 60);
+                }
+
+                $durHours = round(($eMin - $sMin) / 60, 1);
+                $bookedIntervalsMap[$fid][$dt][] = [
+                    'startMin' => $sMin,
+                    'endMin'   => $eMin,
+                    'label'    => minutesToHhMm($sMin) . '–' . minutesToHhMm($eMin),
+                    'duration' => $durHours,
+                ];
             }
         }
     }
 } catch (Throwable $e) {
-    $bookedMap = [];
+    $bookedIntervalsMap = [];
 }
 
 $trainersJson = array_map(static function ($tr) use ($trNameCol, $trSportCol, $trPriceCol) {
@@ -288,150 +428,249 @@ $trainersJson = array_map(static function ($tr) use ($trNameCol, $trSportCol, $t
             gap: 6px;
             padding: 8px 14px;
             border-radius: 10px;
-            background-color: #ffffff;
-            border: 1px solid #dfd8ca;
-            color: #292524;
+            background-color: #123524;
+            border: 1px solid #86efac;
+            color: #ffffff;
             font-size: 0.88rem;
             font-weight: 700;
-            box-shadow: 0 2px 8px rgba(41, 37, 36, 0.04);
-            transition: all 0.15s ease;
         }
-        .btn-back:hover { background-color: #ebe5d8; color: #1c1917; }
+        .btn-back:hover { background-color: #84cc16; border-color: #a3e635; color: #07170e; }
+
+        .auth-banner {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            justify-content: space-between;
+            gap: 14px;
+            background: rgba(220, 38, 38, 0.2);
+            border: 1px solid #f87171;
+            border-radius: 12px;
+            padding: 14px 18px;
+            margin-bottom: 18px;
+            color: #ffffff;
+            font-weight: 700;
+        }
+        .auth-actions {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 10px;
+            align-items: center;
+        }
+        .btn-login-cta {
+            display: inline-flex;
+            align-items: center;
+            padding: 9px 16px;
+            border-radius: 10px;
+            background: #84cc16;
+            border: 1px solid #bef264;
+            color: #07170e;
+            font-weight: 800;
+            font-size: 0.9rem;
+        }
+        .btn-login-cta:hover { background: #a3e635; }
+        .btn-register-cta {
+            display: inline-flex;
+            align-items: center;
+            padding: 9px 16px;
+            border-radius: 10px;
+            background: #123524;
+            border: 1px solid #86efac;
+            color: #ffffff;
+            font-weight: 800;
+            font-size: 0.9rem;
+        }
+        .btn-register-cta:hover {
+            background: #84cc16;
+            border-color: #bef264;
+            color: #07170e;
+        }
+
         .booking-grid {
             display: grid;
-            grid-template-columns: 1.35fr 0.9fr;
+            grid-template-columns: minmax(0, 1.4fr) minmax(0, 0.85fr);
             gap: 22px;
             align-items: start;
         }
         @media (max-width: 900px) { .booking-grid { grid-template-columns: 1fr; } }
+
         .section-card {
-            background-color: #ffffff;
-            border: 1px solid #e5dfd3;
+            background-color: #123524;
+            border: 1px solid #235c40;
             border-radius: 14px;
             padding: 24px;
-            box-shadow: 0 4px 14px rgba(41, 37, 36, 0.05);
+            box-shadow: 0 6px 18px rgba(3, 12, 7, 0.45);
         }
-        .card-title { margin: 0 0 18px; font-size: 1.35rem; font-weight: 800; color: #1c1917; }
+        .card-title { margin: 0 0 18px; font-size: 1.35rem; font-weight: 800; color: #ffffff; }
         .form-group { margin-bottom: 18px; }
-        .form-label-row {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            gap: 10px;
-            margin-bottom: 8px;
-        }
-        .form-label {
-            margin: 0;
-            font-size: 0.9rem;
-            font-weight: 700;
-            color: #292524;
-        }
-        .selected-slot-pill {
-            display: inline-flex;
-            align-items: center;
-            gap: 6px;
-            padding: 4px 10px;
-            border-radius: 999px;
-            background: #e6f2ed;
-            color: #175641;
-            font-size: 0.8rem;
-            font-weight: 700;
-        }
+        .form-label { display: block; margin-bottom: 8px; font-size: 0.9rem; font-weight: 700; color: #ffffff; }
         .form-control {
             width: 100%;
             padding: 10px 12px;
             border-radius: 10px;
-            border: 1px solid #d5cec0;
-            background-color: #ffffff;
-            color: #1c1917;
+            border: 1px solid #327d58;
+            background-color: #081b12;
+            color: #ffffff;
             font-size: 0.94rem;
         }
-        .form-control:focus { outline: 2px solid rgba(31, 111, 84, 0.22); border-color: #1f6f54; }
-        .form-hint { margin-top: 7px; font-size: 0.82rem; color: #686058; }
+        .form-control:focus { outline: 2px solid rgba(132, 204, 22, 0.35); border-color: #84cc16; }
+        .form-hint { margin-top: 7px; font-size: 0.82rem; color: #86efac; }
 
-        .modern-time-box {
-            border: 1px solid #e5dfd3;
-            background: #fcfbf8;
-            border-radius: 12px;
-            padding: 15px;
-        }
-        .time-legend {
-            display: flex;
-            align-items: center;
-            gap: 14px;
-            font-size: 0.78rem;
-            color: #686058;
-            margin-bottom: 12px;
-            padding-bottom: 10px;
-            border-bottom: 1px solid #ece6da;
-        }
-        .legend-dot {
-            display: inline-block;
-            width: 9px;
-            height: 9px;
-            border-radius: 50%;
-            margin-right: 5px;
-        }
-        .legend-dot.free { background: #ffffff; border: 1.5px solid #1f6f54; }
-        .legend-dot.selected { background: #1f6f54; }
-        .legend-dot.booked { background: #e5dfd3; }
-
-        .time-period-block {
-            margin-bottom: 13px;
-        }
-        .time-period-block:last-child {
-            margin-bottom: 0;
-        }
-        .time-period-label {
-            font-size: 0.75rem;
-            font-weight: 800;
-            text-transform: uppercase;
-            letter-spacing: 0.05em;
-            color: #686058;
-            margin-bottom: 8px;
-        }
-        .time-slots-modern {
+        .duration-pills-lg {
             display: grid;
-            grid-template-columns: repeat(auto-fill, minmax(76px, 1fr));
+            grid-template-columns: repeat(4, minmax(72px, 1fr));
             gap: 8px;
         }
-        .time-chip {
-            padding: 9px 8px;
+        .dur-chip {
+            padding: 9px 12px;
             border-radius: 10px;
-            border: 1px solid #d8d0c2;
-            background: #ffffff;
-            color: #1c1917;
+            border: 1px solid #327d58;
+            background: #0a2216;
+            color: #ffffff;
             font-size: 0.88rem;
             font-weight: 700;
             cursor: pointer;
-            text-align: center;
-            transition: all 0.14s ease;
-            box-shadow: 0 1px 2px rgba(41, 37, 36, 0.04);
         }
-        .time-chip:hover:not(:disabled) {
-            border-color: #1f6f54;
-            background: #eef7f3;
-            color: #175641;
-            transform: translateY(-1px);
+        .dur-chip.active {
+            background: #84cc16;
+            border-color: #bef264;
+            color: #07170e;
+            font-weight: 800;
         }
-        .time-chip.active {
-            background: #1f6f54;
-            border-color: #1f6f54;
-            color: #ffffff;
-            box-shadow: 0 4px 10px rgba(31, 111, 84, 0.24);
+
+        .gantt-shell {
+            background: linear-gradient(180deg, #092116 0%, #06160f 100%);
+            border: 1px solid #255d42;
+            border-radius: 16px;
+            padding: 16px;
+            box-shadow: inset 0 1px 0 rgba(190, 242, 100, 0.08);
         }
-        .time-chip:disabled,
-        .time-chip.booked {
-            background: #f3efe6;
-            border-color: #e5dfd3;
-            color: #a8a29e;
-            text-decoration: line-through;
-            cursor: not-allowed;
-            box-shadow: none;
+        .gantt-kpis {
+            display: grid;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            gap: 8px;
+            margin-bottom: 12px;
         }
-        .sr-time-select {
+        .gantt-kpi {
+            background: #0d271a;
+            border: 1px solid #215239;
+            border-radius: 10px;
+            padding: 8px 10px;
+        }
+        .gantt-kpi-lbl { font-size: 0.7rem; text-transform: uppercase; color: #86efac; font-weight: 700; }
+        .gantt-kpi-val { font-size: 0.96rem; color: #ffffff; font-weight: 800; margin-top: 2px; }
+
+        .gantt-ruler {
+            display: flex;
+            justify-content: space-between;
+            font-size: 0.74rem;
+            color: #86efac;
+            font-weight: 700;
+            margin-bottom: 6px;
+        }
+        .gantt-lane {
+            position: relative;
+            height: 58px;
+            border-radius: 12px;
+            background:
+                repeating-linear-gradient(
+                    to right,
+                    rgba(134, 239, 172, 0.14) 0 1px,
+                    transparent 1px calc(100% / 15)
+                ),
+                #0b2418;
+            border: 1px solid #296346;
+            overflow: hidden;
+            cursor: crosshair;
+        }
+        .gantt-hover-block {
+            position: absolute;
+            top: 6px; bottom: 6px;
+            border-radius: 8px;
+            background: rgba(163, 230, 53, 0.22);
+            border: 1px dashed #bef264;
+            pointer-events: none;
+            z-index: 2;
             display: none;
         }
+        .gantt-booked-block {
+            position: absolute;
+            top: 6px; bottom: 6px;
+            border-radius: 8px;
+            background: repeating-linear-gradient(
+                -45deg,
+                rgba(239, 68, 68, 0.36),
+                rgba(239, 68, 68, 0.36) 7px,
+                rgba(127, 29, 29, 0.62) 7px,
+                rgba(127, 29, 29, 0.62) 14px
+            );
+            border: 1px solid #f87171;
+            color: #fee2e2;
+            font-size: 0.73rem;
+            font-weight: 800;
+            display: flex; align-items: center; justify-content: center;
+            pointer-events: none;
+            z-index: 3;
+        }
+        .gantt-selection-block {
+            position: absolute;
+            top: 5px; bottom: 5px;
+            border-radius: 8px;
+            background: linear-gradient(135deg, #a3e635 0%, #84cc16 100%);
+            border: 2px solid #f7fee7;
+            color: #07170e;
+            font-size: 0.78rem;
+            font-weight: 900;
+            display: flex; align-items: center; justify-content: center;
+            box-shadow: 0 6px 20px rgba(132, 204, 22, 0.35);
+            pointer-events: none;
+            z-index: 4;
+        }
+
+        .gantt-groups {
+            margin-top: 14px;
+            display: grid;
+            gap: 10px;
+        }
+        .gantt-group-label {
+            font-size: 0.72rem;
+            font-weight: 800;
+            text-transform: uppercase;
+            letter-spacing: 0.04em;
+            color: #86efac;
+            margin-bottom: 5px;
+        }
+        .gantt-group-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(62px, 1fr));
+            gap: 6px;
+        }
+        .gantt-step-btn {
+            padding: 7px 4px;
+            border-radius: 8px;
+            border: 1px solid #22543b;
+            background: #0d281b;
+            color: #d1fae5;
+            font-size: 0.75rem;
+            font-weight: 700;
+            cursor: pointer;
+            transition: all 0.12s ease;
+        }
+        .gantt-step-btn:hover:not(:disabled) {
+            border-color: #a3e635;
+            color: #ecfccb;
+        }
+        .gantt-step-btn.is-active {
+            background: #84cc16;
+            color: #07170e;
+            border-color: #f7fee7;
+            font-weight: 900;
+        }
+        .gantt-step-btn:disabled {
+            opacity: 0.3;
+            cursor: not-allowed;
+        }
+
+        .sr-time-select { display: none; }
 
         .coupon-header {
             display: flex;
@@ -440,14 +679,14 @@ $trainersJson = array_map(static function ($tr) use ($trNameCol, $trSportCol, $t
             gap: 10px;
             margin-bottom: 16px;
             padding-bottom: 12px;
-            border-bottom: 1px solid #e5dfd3;
+            border-bottom: 1px solid #235c40;
         }
         .coupon-badge {
             padding: 4px 10px;
             border-radius: 999px;
-            background-color: #e6f2ed;
-            border: 1px solid #bfe0d3;
-            color: #1f6f54;
+            background-color: rgba(134, 239, 172, 0.16);
+            border: 1px solid #86efac;
+            color: #86efac;
             font-size: 0.78rem;
             font-weight: 700;
         }
@@ -457,30 +696,34 @@ $trainersJson = array_map(static function ($tr) use ($trNameCol, $trSportCol, $t
             align-items: baseline;
             gap: 12px;
             padding: 10px 0;
-            border-bottom: 1px dashed #e5dfd3;
+            border-bottom: 1px dashed #235c40;
             font-size: 0.92rem;
         }
         .coupon-row:last-child { border-bottom: none; }
-        .coupon-label { color: #686058; font-weight: 600; }
-        .coupon-val { color: #1c1917; font-weight: 700; text-align: right; }
-        .status-pending { color: #b45309; font-weight: 800; }
+        .coupon-label { color: #86efac; font-weight: 600; }
+        .coupon-val { color: #ffffff; font-weight: 700; text-align: right; }
+        .status-pending { color: #86efac; font-weight: 800; }
         .alert-success {
-            background-color: #e6f2ed;
-            border: 1px solid #bfe0d3;
-            color: #175641;
+            background-color: rgba(132, 204, 22, 0.18);
+            border: 1px solid #a3e635;
+            color: #ffffff;
             padding: 12px 16px;
             border-radius: 10px;
             margin-bottom: 18px;
             font-weight: 700;
         }
         .alert-error {
-            background-color: #fef2f2;
-            border: 1px solid #fecaca;
-            color: #991b1b;
+            background-color: rgba(220, 38, 38, 0.22);
+            border: 1px solid #f87171;
+            color: #ffffff;
             padding: 12px 16px;
             border-radius: 10px;
             margin-bottom: 18px;
             font-weight: 700;
+        }
+        .btn-submit-disabled {
+            opacity: 0.45;
+            cursor: not-allowed;
         }
     </style>
 </head>
@@ -489,8 +732,18 @@ $trainersJson = array_map(static function ($tr) use ($trNameCol, $trSportCol, $t
 
     <main class="page-wrap">
         <div class="back-link-wrap">
-            <a href="index.php" class="btn-back">&larr; Kthehu te Fushat</a>
+            <a href="index.php?tab=fushat#panelFushat" class="btn-back">&larr; Kthehu te Fushat</a>
         </div>
+
+        <?php if (!$isLoggedIn): ?>
+            <div class="auth-banner">
+                <span>Nuk keni llogari ose nuk jeni të kyçur. Krijo llogari ose kyçu për të rezervuar një fushë sportive.</span>
+                <div class="auth-actions">
+                    <a href="<?= htmlspecialchars($registerUrl, ENT_QUOTES, 'UTF-8') ?>" class="btn-login-cta">Krijo llogari</a>
+                    <a href="<?= htmlspecialchars($loginUrl, ENT_QUOTES, 'UTF-8') ?>" class="btn-register-cta">Kyçu tani</a>
+                </div>
+            </div>
+        <?php endif; ?>
 
         <?php if ($successMsg !== ''): ?>
             <div class="alert-success"><?= htmlspecialchars($successMsg, ENT_QUOTES, 'UTF-8') ?></div>
@@ -505,6 +758,8 @@ $trainersJson = array_map(static function ($tr) use ($trNameCol, $trSportCol, $t
                 <h1 class="card-title">Rezervo Terminin</h1>
 
                 <form method="POST" action="" id="bookingForm">
+                    <?= csrf_field() ?>
+
                     <div class="form-group">
                         <label for="emri_klientit" class="form-label">Emri dhe Mbiemri</label>
                         <input
@@ -514,7 +769,7 @@ $trainersJson = array_map(static function ($tr) use ($trNameCol, $trSportCol, $t
                             class="form-control"
                             placeholder="Shkruaj këtu"
                             value="<?= htmlspecialchars($defaultName, ENT_QUOTES, 'UTF-8') ?>"
-                            required
+                            <?= !$isLoggedIn ? 'disabled' : 'required' ?>
                         >
                     </div>
 
@@ -546,7 +801,7 @@ $trainersJson = array_map(static function ($tr) use ($trNameCol, $trSportCol, $t
 
                     <div class="form-group">
                         <label for="trainer_id" class="form-label">Trajneri</label>
-                        <select id="trainer_id" name="trainer_id" class="form-control">
+                        <select id="trainer_id" name="trainer_id" class="form-control" <?= !$isLoggedIn ? 'disabled' : '' ?>>
                             <option value="">-- Pa trajner --</option>
                         </select>
                         <div class="form-hint" id="trainerHint">Shfaqen vetëm trajnerët e sportit të zgjedhur.</div>
@@ -560,23 +815,38 @@ $trainersJson = array_map(static function ($tr) use ($trNameCol, $trSportCol, $t
                             name="data_rezervimit"
                             class="form-control"
                             value="<?= htmlspecialchars($defaultDate, ENT_QUOTES, 'UTF-8') ?>"
-                            required
+                            <?= !$isLoggedIn ? 'disabled' : 'required' ?>
                         >
                     </div>
 
                     <div class="form-group">
-                        <div class="form-label-row">
-                            <label class="form-label">Zgjidh Terminin (<?= sprintf('%02d:00', $workStartHour) ?> – <?= sprintf('%02d:00', $workEndHour) ?>)</label>
-                            <span class="selected-slot-pill" id="activeSlotBadge">Termini: —</span>
+                        <label class="form-label">Kohëzgjatja e Rezervimit</label>
+                        <input type="hidden" id="kohezgjatja" name="kohezgjatja" value="<?= htmlspecialchars((string)$selectedDuration, ENT_QUOTES, 'UTF-8') ?>">
+                        <div class="duration-pills-lg" id="durationChips" role="group" aria-label="Kohëzgjatja">
+                            <?php foreach ($allowedDurations as $dur): ?>
+                                <button
+                                    type="button"
+                                    class="dur-chip <?= ($selectedDuration === (float)$dur) ? 'active' : '' ?>"
+                                    data-hours="<?= $dur ?>"
+                                ><?= $dur ?> orë</button>
+                            <?php endforeach; ?>
                         </div>
-                        <select id="ora_rezervimit" name="ora_rezervimit" class="sr-time-select" required>
-                            <option value="">-- Zgjidh orën --</option>
-                        </select>
-                        <div id="timeSlotsContainer" class="modern-time-box"></div>
-                        <div class="form-hint" id="timeHint">Klikoni mbi një orë të lirë për ta përzgjedhur terminin.</div>
                     </div>
 
-                    <button type="submit" class="btn-primary">Konfirmo Rezervimin</button>
+                    <div class="form-group">
+                        <label class="form-label">Shiriti i Termineve (08:00 – 23:00)</label>
+                        <select id="ora_rezervimit" name="ora_rezervimit" class="sr-time-select" <?= !$isLoggedIn ? 'disabled' : 'required' ?>>
+                            <option value="">-- Zgjidh orën --</option>
+                        </select>
+                        <div id="ganttContainer" class="gantt-shell"></div>
+                        <div class="form-hint" id="timeHint">Klikoni ose lëvizni mbi pistë për të vendosur fillimin.</div>
+                    </div>
+
+                    <button
+                        type="submit"
+                        class="btn-primary <?= !$isLoggedIn ? 'btn-submit-disabled' : '' ?>"
+                        <?= !$isLoggedIn ? 'disabled' : '' ?>
+                    >Konfirmo Rezervimin</button>
                 </form>
             </section>
 
@@ -620,13 +890,18 @@ $trainersJson = array_map(static function ($tr) use ($trNameCol, $trSportCol, $t
                 </div>
 
                 <div class="coupon-row">
+                    <span class="coupon-label">Kohëzgjatja</span>
+                    <span class="coupon-val" id="couponDuration"><?= htmlspecialchars((string)$selectedDuration, ENT_QUOTES, 'UTF-8') ?> orë</span>
+                </div>
+
+                <div class="coupon-row">
                     <span class="coupon-label">Ora</span>
                     <span class="coupon-val" id="couponTime">&mdash;</span>
                 </div>
 
                 <div class="coupon-row">
                     <span class="coupon-label">Statusi</span>
-                    <span class="status-pending">Në pritje</span>
+                    <span class="status-pending"><?= $isLoggedIn ? 'Në pritje' : 'Kërkohet llogari' ?></span>
                 </div>
             </aside>
         </div>
@@ -634,29 +909,48 @@ $trainersJson = array_map(static function ($tr) use ($trNameCol, $trSportCol, $t
 
     <script>
         (function () {
+            const IS_LOGGED_IN = <?= $isLoggedIn ? 'true' : 'false' ?>;
             const ALL_TRAINERS = <?= json_encode($trainersJson, JSON_UNESCAPED_UNICODE) ?>;
-            const BOOKED_MAP = <?= json_encode($bookedMap, JSON_UNESCAPED_UNICODE) ?>;
+            const BOOKED_INTERVALS = <?= json_encode($bookedIntervalsMap, JSON_UNESCAPED_UNICODE) ?>;
             const INITIAL_TRAINER_ID = <?= (int)$selectedTrainerId ?>;
-            const WORK_START = <?= (int)$workStartHour ?>;
-            const WORK_END = <?= (int)$workEndHour ?>;
+            const INITIAL_TIME = <?= json_encode($selectedTime, JSON_UNESCAPED_UNICODE) ?>;
+            const START_MIN = <?= (int)$workStartHour * 60 ?>;
+            const END_MIN = <?= (int)($workEndHour + 1) * 60 ?>;
+            const TOTAL_SPAN = END_MIN - START_MIN;
 
             const nameInput = document.getElementById('emri_klientit');
             const facSelect = document.getElementById('fusha_id');
             const trSelect = document.getElementById('trainer_id');
             const trHint = document.getElementById('trainerHint');
             const dateInput = document.getElementById('data_rezervimit');
+            const durInput = document.getElementById('kohezgjatja');
+            const durChips = Array.from(document.querySelectorAll('#durationChips .dur-chip'));
             const timeSelect = document.getElementById('ora_rezervimit');
-            const timeBoxEl = document.getElementById('timeSlotsContainer');
+            const ganttEl = document.getElementById('ganttContainer');
             const timeHintEl = document.getElementById('timeHint');
-            const activeSlotBadge = document.getElementById('activeSlotBadge');
 
             const cUser = document.getElementById('couponUser');
             const cFac = document.getElementById('couponFacility');
             const cTr = document.getElementById('couponTrainer');
             const cDet = document.getElementById('couponDetails');
             const cDate = document.getElementById('couponDate');
+            const cDur = document.getElementById('couponDuration');
             const cTime = document.getElementById('couponTime');
             const fHint = document.getElementById('facilityHint');
+
+            let selectedHours = parseFloat(durInput ? durInput.value : '1') || 1;
+
+            function toMinutes(hhmm) {
+                const [h, m] = String(hhmm || '').split(':').map(Number);
+                if (Number.isNaN(h)) return null;
+                return h * 60 + (Number.isNaN(m) ? 0 : m);
+            }
+
+            function formatMinutes(totalMin) {
+                const h = Math.floor(totalMin / 60);
+                const m = totalMin % 60;
+                return String(h).padStart(2, '0') + ':' + String(m).padStart(2, '0');
+            }
 
             function normalizeSport(val) {
                 return String(val || '').toLowerCase().trim();
@@ -699,242 +993,236 @@ $trainersJson = array_map(static function ($tr) use ($trNameCol, $trSportCol, $t
                 }
             }
 
-            function getPeriodLabel(hour) {
-                if (hour < 12) return 'Mëngjes';
-                if (hour < 17) return 'Pasdite';
-                return 'Mbrëmje';
-            }
-
-            function getBookedSlotsForCurrent() {
+            function getBookedIntervals() {
                 const fid = facSelect ? String(facSelect.value || '') : '';
                 const dt = dateInput ? String(dateInput.value || '') : '';
                 if (!fid || !dt) return [];
-                const byFac = BOOKED_MAP[fid];
-                if (!byFac || !Array.isArray(byFac[dt])) return [];
-                return byFac[dt];
+                return (BOOKED_INTERVALS[fid] && BOOKED_INTERVALS[fid][dt]) ? BOOKED_INTERVALS[fid][dt] : [];
             }
 
-            function buildWorkdayHours(bookedList) {
-                const items = [];
-                for (let h = WORK_START; h <= WORK_END; h++) {
-                    const label = String(h).padStart(2, '0') + ':00';
-                    const isBooked = bookedList.some((b) => String(b).startsWith(label));
-                    items.push({
-                        hour: h,
-                        label: label,
-                        period: getPeriodLabel(h),
-                        booked: isBooked
-                    });
+            function canFit(startMin, hours, intervals) {
+                const endMin = startMin + Math.round(hours * 60);
+                if (endMin > END_MIN) return false;
+                return !intervals.some((iv) => iv.startMin < endMin && iv.endMin > startMin);
+            }
+
+            function getRangeLabel() {
+                if (!timeSelect || !timeSelect.value) return '—';
+                const startMin = toMinutes(timeSelect.value);
+                if (startMin === null) return timeSelect.value;
+                return formatMinutes(startMin) + ' – ' + formatMinutes(startMin + Math.round(selectedHours * 60));
+            }
+
+            function renderGantt(keepCurrent, preferredTime) {
+                const intervals = getBookedIntervals();
+                let current = preferredTime || (keepCurrent ? timeSelect.value : '');
+                const curMin = toMinutes(current);
+                if (curMin === null || !canFit(curMin, selectedHours, intervals)) {
+                    current = '';
                 }
-                return items;
-            }
-
-            function formatReadableDate(isoDate) {
-                if (!isoDate || !/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) return isoDate || '—';
-                const parts = isoDate.split('-');
-                const d = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
-                if (Number.isNaN(d.getTime())) return isoDate;
-                return d.toLocaleDateString('sq-AL', {
-                    weekday: 'short',
-                    day: '2-digit',
-                    month: 'short',
-                    year: 'numeric'
-                });
-            }
-
-            function updateSlotBadge() {
-                const dtText = formatReadableDate(dateInput ? dateInput.value : '');
-                const tmText = timeSelect && timeSelect.value ? timeSelect.value : '—';
-                if (activeSlotBadge) {
-                    activeSlotBadge.textContent = dtText + ' • ' + tmText;
-                }
-            }
-
-            function refreshTimeOptions(keepCurrentIfValid) {
-                if (!timeSelect || !timeBoxEl) return;
-                const bookedList = getBookedSlotsForCurrent();
-                const currentVal = keepCurrentIfValid ? timeSelect.value : '';
-                const items = buildWorkdayHours(bookedList);
-
-                const freeItems = items.filter((x) => !x.booked);
-                const freeLabels = freeItems.map((x) => x.label);
-                const chosen = freeLabels.includes(currentVal)
-                    ? currentVal
-                    : (freeLabels.length > 0 ? freeLabels[0] : '');
 
                 timeSelect.innerHTML = '<option value="">-- Zgjidh orën --</option>';
-                items.forEach((item) => {
-                    if (!item.booked) {
-                        const opt = document.createElement('option');
-                        opt.value = item.label;
-                        opt.textContent = item.label;
-                        if (item.label === chosen) opt.selected = true;
-                        timeSelect.appendChild(opt);
+                const steps = [];
+                for (let m = START_MIN; m <= END_MIN - 30; m += 30) {
+                    const lbl = formatMinutes(m);
+                    const fits = canFit(m, selectedHours, intervals);
+                    const opt = document.createElement('option');
+                    opt.value = lbl;
+                    opt.textContent = lbl;
+                    opt.disabled = !fits;
+                    if (current === lbl && fits) opt.selected = true;
+                    timeSelect.appendChild(opt);
+                    steps.push({ m, lbl, fits });
+                }
+
+                const selStart = timeSelect.value ? toMinutes(timeSelect.value) : null;
+                const selEnd = selStart !== null ? selStart + Math.round(selectedHours * 60) : null;
+
+                const bookedBlocksHtml = intervals.map((iv) => {
+                    const leftPct = Math.max(0, ((iv.startMin - START_MIN) / TOTAL_SPAN) * 100);
+                    const widthPct = Math.min(100 - leftPct, ((iv.endMin - iv.startMin) / TOTAL_SPAN) * 100);
+                    return `<div class="gantt-booked-block" style="left:${leftPct}%;width:${widthPct}%">${iv.label}</div>`;
+                }).join('');
+
+                let selBlockHtml = '';
+                if (selStart !== null && selEnd !== null) {
+                    const leftPct = ((selStart - START_MIN) / TOTAL_SPAN) * 100;
+                    const widthPct = ((selEnd - selStart) / TOTAL_SPAN) * 100;
+                    selBlockHtml = `<div class="gantt-selection-block" style="left:${leftPct}%;width:${widthPct}%">${formatMinutes(selStart)} – ${formatMinutes(selEnd)}</div>`;
+                }
+
+                const rulerLabels = ['08:00', '10:00', '12:00', '14:00', '16:00', '18:00', '20:00', '22:00', '23:00'];
+                const rulerHtml = rulerLabels.map((t) => `<span>${t}</span>`).join('');
+
+                const groups = [
+                    { title: 'Mëngjes (08:00 – 11:30)', items: steps.filter((s) => s.m < 12 * 60) },
+                    { title: 'Pasdite (12:00 – 16:30)', items: steps.filter((s) => s.m >= 12 * 60 && s.m < 17 * 60) },
+                    { title: 'Mbrëmje (17:00 – 22:30)', items: steps.filter((s) => s.m >= 17 * 60) },
+                ];
+
+                ganttEl.innerHTML = `
+                    <div class="gantt-kpis">
+                        <div class="gantt-kpi">
+                            <div class="gantt-kpi-lbl">Fillimi</div>
+                            <div class="gantt-kpi-val">${selStart !== null ? formatMinutes(selStart) : '—'}</div>
+                        </div>
+                        <div class="gantt-kpi">
+                            <div class="gantt-kpi-lbl">Mbarimi</div>
+                            <div class="gantt-kpi-val">${selEnd !== null ? formatMinutes(selEnd) : '—'}</div>
+                        </div>
+                        <div class="gantt-kpi">
+                            <div class="gantt-kpi-lbl">Kohëzgjatja</div>
+                            <div class="gantt-kpi-val">${selectedHours} orë</div>
+                        </div>
+                    </div>
+                    <div class="gantt-ruler">${rulerHtml}</div>
+                    <div class="gantt-lane">
+                        ${bookedBlocksHtml}
+                        ${selBlockHtml}
+                    </div>
+                    <div class="gantt-groups" id="ganttGroups"></div>
+                `;
+
+                const lane = ganttEl.querySelector('.gantt-lane');
+                const hoverEl = document.createElement('div');
+                hoverEl.className = 'gantt-hover-block';
+                lane.appendChild(hoverEl);
+
+                function snapMinutesFromClientX(clientX) {
+                    const rect = lane.getBoundingClientRect();
+                    const ratio = Math.max(0, Math.min(0.9999, (clientX - rect.left) / rect.width));
+                    const rawMin = START_MIN + ratio * TOTAL_SPAN;
+                    const snapped = Math.floor(rawMin / 30) * 30;
+                    return Math.max(START_MIN, Math.min(END_MIN - 30, snapped));
+                }
+
+                lane.addEventListener('mousemove', function (e) {
+                    if (!IS_LOGGED_IN) return;
+                    const m = snapMinutesFromClientX(e.clientX);
+                    if (!canFit(m, selectedHours, intervals)) {
+                        hoverEl.style.display = 'none';
+                        return;
                     }
+                    const endM = m + Math.round(selectedHours * 60);
+                    hoverEl.style.display = 'block';
+                    hoverEl.style.left = (((m - START_MIN) / TOTAL_SPAN) * 100) + '%';
+                    hoverEl.style.width = (((endM - m) / TOTAL_SPAN) * 100) + '%';
                 });
 
-                timeBoxEl.innerHTML = '';
+                lane.addEventListener('mouseleave', function () {
+                    hoverEl.style.display = 'none';
+                });
 
-                const legend = document.createElement('div');
-                legend.className = 'time-legend';
-                legend.innerHTML =
-                    '<span><i class="legend-dot free"></i>E lirë</span>' +
-                    '<span><i class="legend-dot selected"></i>E zgjedhur</span>' +
-                    '<span><i class="legend-dot booked"></i>E zënë</span>';
-                timeBoxEl.appendChild(legend);
+                lane.addEventListener('click', function (e) {
+                    if (!IS_LOGGED_IN) return;
+                    const m = snapMinutesFromClientX(e.clientX);
+                    if (!canFit(m, selectedHours, intervals)) return;
+                    const lbl = formatMinutes(m);
+                    timeSelect.value = lbl;
+                    renderGantt(true, lbl);
+                    syncCoupon();
+                });
 
-                const grouped = {
-                    'Mëngjes': [],
-                    'Pasdite': [],
-                    'Mbrëmje': []
-                };
-                items.forEach((item) => grouped[item.period].push(item));
-
-                Object.keys(grouped).forEach((periodName) => {
-                    const slots = grouped[periodName];
-                    if (!slots.length) return;
-
-                    const block = document.createElement('div');
-                    block.className = 'time-period-block';
-
-                    const pLabel = document.createElement('div');
-                    pLabel.className = 'time-period-label';
-                    pLabel.textContent = periodName;
-                    block.appendChild(pLabel);
+                const groupsWrap = document.getElementById('ganttGroups');
+                groups.forEach((grp) => {
+                    const box = document.createElement('div');
+                    const lbl = document.createElement('div');
+                    lbl.className = 'gantt-group-label';
+                    lbl.textContent = grp.title;
 
                     const grid = document.createElement('div');
-                    grid.className = 'time-slots-modern';
+                    grid.className = 'gantt-group-grid';
 
-                    slots.forEach((slotObj) => {
+                    grp.items.forEach((st) => {
                         const btn = document.createElement('button');
                         btn.type = 'button';
-                        const isActive = !slotObj.booked && slotObj.label === chosen;
-                        btn.className =
-                            'time-chip' +
-                            (slotObj.booked ? ' booked' : '') +
-                            (isActive ? ' active' : '');
-                        btn.textContent = slotObj.label;
-                        btn.disabled = slotObj.booked;
-                        btn.title = slotObj.booked ? 'Termin i zënë' : ('Zgjidh orën ' + slotObj.label);
-
-                        if (!slotObj.booked) {
-                            btn.addEventListener('click', () => {
-                                timeSelect.value = slotObj.label;
-                                timeBoxEl.querySelectorAll('.time-chip').forEach((chip) => {
-                                    chip.classList.toggle('active', !chip.disabled && chip.textContent === slotObj.label);
-                                });
-                                updateSlotBadge();
-                                refreshCoupon(false);
-                            });
+                        btn.className = 'gantt-step-btn';
+                        btn.textContent = st.lbl;
+                        btn.disabled = !st.fits || !IS_LOGGED_IN;
+                        if (selStart !== null && selEnd !== null && st.m >= selStart && st.m < selEnd) {
+                            btn.classList.add('is-active');
                         }
-
+                        btn.addEventListener('click', function () {
+                            if (!IS_LOGGED_IN) return;
+                            timeSelect.value = st.lbl;
+                            renderGantt(true, st.lbl);
+                            syncCoupon();
+                        });
                         grid.appendChild(btn);
                     });
 
-                    block.appendChild(grid);
-                    timeBoxEl.appendChild(block);
+                    box.appendChild(lbl);
+                    box.appendChild(grid);
+                    groupsWrap.appendChild(box);
                 });
 
                 if (timeHintEl) {
-                    timeHintEl.textContent =
-                        'Orari i punës: ' +
-                        String(WORK_START).padStart(2, '0') +
-                        ':00 – ' +
-                        String(WORK_END).padStart(2, '0') +
-                        ':00 (' +
-                        freeItems.length +
-                        ' termine të lira).';
+                    if (!IS_LOGGED_IN) {
+                        timeHintEl.textContent = 'Krijo llogari ose kyçu për të zgjedhur terminin dhe për të konfirmuar rezervimin.';
+                    } else {
+                        const count = steps.filter((s) => s.fits).length;
+                        timeHintEl.textContent = count > 0
+                            ? `${count} pika nisjeje të lira për ${selectedHours} orë. Rezervimet e kuqe tregojnë intervalin e saktë të zënë.`
+                            : `Nuk ka intervale të lira për ${selectedHours} orë në këtë datë.`;
+                    }
                 }
-
-                updateSlotBadge();
             }
 
-            function refreshCoupon(isFacilityChange, preferredTrainerId) {
-                if (nameInput && cUser) {
-                    const v = nameInput.value.trim();
-                    cUser.textContent = v !== '' ? v : '—';
-                }
-
-                let selectedSport = '';
+            function syncCoupon() {
+                if (cUser) cUser.textContent = (nameInput && nameInput.value.trim()) ? nameInput.value.trim() : '—';
                 if (facSelect) {
                     const opt = facSelect.options[facSelect.selectedIndex];
                     if (opt) {
-                        const fullText = opt.textContent.trim();
-                        const cleanFacName = fullText.replace(/\s*\([^)]*\)\s*$/, '');
-                        if (cFac) cFac.textContent = cleanFacName || fullText;
-
-                        selectedSport = opt.getAttribute('data-sport') || '';
-                        const cap = opt.getAttribute('data-cap') || '';
+                        const sport = opt.getAttribute('data-sport') || '';
+                        const cap = opt.getAttribute('data-cap') || '0';
                         const loc = opt.getAttribute('data-loc') || '';
-                        if (cDet) {
-                            const parts = [];
-                            if (selectedSport) parts.push(selectedSport);
-                            if (cap) parts.push('Kap: ' + cap);
-                            if (loc) parts.push(loc);
-                            cDet.textContent = parts.length ? parts.join(' • ') : '—';
-                        }
-                        if (fHint) {
-                            const hParts = [];
-                            if (selectedSport) hParts.push(selectedSport);
-                            if (cap) hParts.push('Kapaciteti: ' + cap + ' persona');
-                            if (loc) hParts.push('Lokacioni: ' + loc);
-                            fHint.textContent = hParts.join(' • ');
-                        }
+                        const cleanName = opt.textContent.replace(/\s*\([^)]*\)\s*$/, '').trim();
+                        if (cFac) cFac.textContent = cleanName || '—';
+                        if (cDet) cDet.textContent = [sport, cap ? 'Kap: ' + cap : '', loc].filter(Boolean).join(' • ') || '—';
+                        if (fHint) fHint.textContent = [sport, cap ? 'Kapaciteti: ' + cap + ' persona' : '', loc ? 'Lokacioni: ' + loc : ''].filter(Boolean).join(' • ');
                     }
                 }
-
-                if (isFacilityChange) {
-                    populateTrainersForSport(selectedSport, preferredTrainerId || 0);
+                if (trSelect) {
+                    const trOpt = trSelect.options[trSelect.selectedIndex];
+                    if (cTr) cTr.textContent = (trSelect.value && trOpt) ? (trOpt.getAttribute('data-trainer-name') || trOpt.textContent) : 'Pa trajner';
                 }
-
-                if (trSelect && cTr) {
-                    const tOpt = trSelect.options[trSelect.selectedIndex];
-                    if (!tOpt || !tOpt.value) {
-                        cTr.textContent = 'Pa trajner';
-                    } else {
-                        cTr.textContent = tOpt.getAttribute('data-trainer-name') || tOpt.textContent.trim();
-                    }
-                }
-
-                if (dateInput && cDate) {
-                    cDate.textContent = dateInput.value || '—';
-                }
-
-                if (timeSelect && cTime) {
-                    cTime.textContent = timeSelect.value ? timeSelect.value : '—';
-                }
+                if (cDate && dateInput) cDate.textContent = dateInput.value || '—';
+                if (cDur) cDur.textContent = selectedHours + ' orë';
+                if (cTime) cTime.textContent = getRangeLabel();
             }
 
-            if (nameInput) {
-                nameInput.addEventListener('input', () => refreshCoupon(false));
-            }
+            durChips.forEach((chip) => {
+                chip.addEventListener('click', function () {
+                    selectedHours = parseFloat(chip.getAttribute('data-hours') || '1') || 1;
+                    if (durInput) durInput.value = String(selectedHours);
+                    durChips.forEach((c) => c.classList.toggle('active', c === chip));
+                    renderGantt(true, '');
+                    syncCoupon();
+                });
+            });
 
+            if (nameInput) nameInput.addEventListener('input', syncCoupon);
+            if (trSelect) trSelect.addEventListener('change', syncCoupon);
             if (facSelect) {
-                facSelect.addEventListener('change', () => {
-                    refreshCoupon(true, 0);
-                    refreshTimeOptions(false);
-                    refreshCoupon(false);
+                facSelect.addEventListener('change', function () {
+                    const opt = facSelect.options[facSelect.selectedIndex];
+                    populateTrainersForSport(opt ? (opt.getAttribute('data-sport') || '') : '', 0);
+                    renderGantt(false, '');
+                    syncCoupon();
                 });
             }
-
-            if (trSelect) {
-                trSelect.addEventListener('change', () => refreshCoupon(false));
-            }
-
             if (dateInput) {
-                dateInput.addEventListener('change', () => {
-                    refreshTimeOptions(false);
-                    refreshCoupon(false);
+                dateInput.addEventListener('change', function () {
+                    renderGantt(true, '');
+                    syncCoupon();
                 });
             }
 
-            refreshCoupon(true, INITIAL_TRAINER_ID);
-            refreshTimeOptions(false);
-            refreshCoupon(false);
+            const initialOpt = facSelect ? facSelect.options[facSelect.selectedIndex] : null;
+            populateTrainersForSport(initialOpt ? (initialOpt.getAttribute('data-sport') || '') : '', INITIAL_TRAINER_ID);
+            renderGantt(false, INITIAL_TIME);
+            syncCoupon();
         })();
     </script>
-    <?php if (file_exists(__DIR__ . '/app.js')): ?>
-        <script src="app.js"></script>
-    <?php endif; ?>
 </body>
 </html>

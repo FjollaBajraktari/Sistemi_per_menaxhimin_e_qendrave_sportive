@@ -1,8 +1,9 @@
 <?php
-if (session_status() === PHP_SESSION_NONE) {
-    session_start();
-}
+require_once __DIR__ . '/auth.php';
 require_once __DIR__ . '/db.php';
+
+$redirectTarget = sanitize_redirect_target($_POST['redirect'] ?? $_GET['redirect'] ?? '', '');
+$loginHref = 'login.php' . ($redirectTarget !== '' ? '?redirect=' . urlencode($redirectTarget) : '');
 
 // PJESA 1: Shkruaj këtu email-in tënd të administratorit
 $allowedAdminEmails = [
@@ -23,68 +24,73 @@ if (!in_array($selectedRole, ['klient', 'admin'], true)) {
 }
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-    $fullName = trim((string)($_POST['emri_mbiemri'] ?? $_POST['emri'] ?? ''));
-    $email    = trim((string)($_POST['email'] ?? ''));
-    $password = (string)($_POST['password'] ?? $_POST['fjalekalimi'] ?? '');
-    $confirm  = (string)($_POST['confirm_password'] ?? $_POST['konfirmo_fjalekalimin'] ?? '');
-
-    // PJESA 2: Kontrollo në server nëse email-i ka të drejtë për rolin admin
-    $emailNormalized = strtolower($email);
-    $isAllowedAdmin  = ($emailNormalized !== '') && in_array($emailNormalized, $normalizedAllowedAdmins, true);
-
-    if ($fullName === '' || $email === '' || $password === '' || $confirm === '') {
-        $errorMsg = 'Ju lutem plotësoni të gjitha fushat.';
-    } elseif (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
-        $errorMsg = 'Ju lutem shkruani një adresë email-i të vlefshme.';
-    } elseif ($selectedRole === 'admin' && !$isAllowedAdmin) {
-        $errorMsg = 'Ky email nuk ka autorizim për t’u regjistruar si Admin.';
-        $selectedRole = 'klient';
-    } elseif (strlen($password) < 4) {
-        $errorMsg = 'Fjalëkalimi duhet të ketë të paktën 4 karaktere.';
-    } elseif ($password !== $confirm) {
-        $errorMsg = 'Fjalëkalimi dhe konfirmimi i fjalëkalimit nuk përputhen.';
+    if (!verify_csrf($_POST['csrf_token'] ?? null)) {
+        $errorMsg = 'Seanca e formularit ka skaduar. Rifreskoni faqen dhe provoni përsëri.';
     } else {
-        $dbRole = ($selectedRole === 'admin' && $isAllowedAdmin) ? 'admin' : 'klient';
+        $fullName = trim((string)($_POST['emri_mbiemri'] ?? $_POST['emri'] ?? ''));
+        $email    = trim((string)($_POST['email'] ?? ''));
+        $password = (string)($_POST['password'] ?? $_POST['fjalekalimi'] ?? '');
+        $confirm  = (string)($_POST['confirm_password'] ?? $_POST['konfirmo_fjalekalimin'] ?? '');
 
-        try {
-            $checkStmt = $pdo->prepare("SELECT id FROM users WHERE LOWER(email) = LOWER(:email) LIMIT 1");
-            $checkStmt->execute([':email' => $email]);
+        // PJESA 2: Kontrollo në server nëse email-i ka të drejtë për rolin admin
+        $emailNormalized = strtolower($email);
+        $isAllowedAdmin  = ($emailNormalized !== '') && in_array($emailNormalized, $normalizedAllowedAdmins, true);
 
-            if ($checkStmt->fetch()) {
-                $errorMsg = 'Ky email është i regjistruar tashmë.';
-            } else {
-                $colsStmt = $pdo->query("DESCRIBE users");
-                $cols = $colsStmt ? array_map(static fn($r) => (string)($r['Field'] ?? ''), $colsStmt->fetchAll(PDO::FETCH_ASSOC)) : [];
+        if ($fullName === '' || $email === '' || $password === '' || $confirm === '') {
+            $errorMsg = 'Ju lutem plotësoni të gjitha fushat.';
+        } elseif (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
+            $errorMsg = 'Ju lutem shkruani një adresë email-i të vlefshme.';
+        } elseif ($selectedRole === 'admin' && !$isAllowedAdmin) {
+            $errorMsg = 'Ky email nuk ka autorizim për t’u regjistruar si Admin.';
+            $selectedRole = 'klient';
+        } elseif (strlen($password) < 4) {
+            $errorMsg = 'Fjalëkalimi duhet të ketë të paktën 4 karaktere.';
+        } elseif ($password !== $confirm) {
+            $errorMsg = 'Fjalëkalimi dhe konfirmimi i fjalëkalimit nuk përputhen.';
+        } else {
+            $dbRole = ($selectedRole === 'admin' && $isAllowedAdmin) ? 'admin' : 'klient';
 
-                $hash = password_hash($password, PASSWORD_DEFAULT);
-                $insertMap = [];
+            try {
+                $checkStmt = $pdo->prepare("SELECT id FROM users WHERE LOWER(email) = LOWER(:email) LIMIT 1");
+                $checkStmt->execute([':email' => $email]);
 
-                foreach ($cols as $col) {
-                    $lc = strtolower($col);
-                    if (in_array($lc, ['emri_mbiemri', 'emri', 'full_name', 'name'], true)) {
-                        $insertMap[$col] = $fullName;
-                    } elseif ($lc === 'email') {
-                        $insertMap[$col] = $email;
-                    } elseif (in_array($lc, ['password', 'fjalekalimi'], true)) {
-                        $insertMap[$col] = $hash;
-                    } elseif (in_array($lc, ['roli', 'role'], true)) {
-                        $insertMap[$col] = $dbRole;
+                if ($checkStmt->fetch()) {
+                    $errorMsg = 'Ky email është i regjistruar tashmë.';
+                } else {
+                    $colsStmt = $pdo->query("DESCRIBE users");
+                    $cols = $colsStmt ? array_map(static fn($r) => (string)($r['Field'] ?? ''), $colsStmt->fetchAll(PDO::FETCH_ASSOC)) : [];
+
+                    $hash = password_hash($password, PASSWORD_DEFAULT);
+                    $insertMap = [];
+
+                    foreach ($cols as $col) {
+                        $lc = strtolower($col);
+                        if (in_array($lc, ['emri_mbiemri', 'emri', 'full_name', 'name'], true)) {
+                            $insertMap[$col] = $fullName;
+                        } elseif ($lc === 'email') {
+                            $insertMap[$col] = $email;
+                        } elseif (in_array($lc, ['password', 'fjalekalimi'], true)) {
+                            $insertMap[$col] = $hash;
+                        } elseif (in_array($lc, ['roli', 'role'], true)) {
+                            $insertMap[$col] = $dbRole;
+                        }
+                    }
+
+                    if (!empty($insertMap)) {
+                        $colsSql = implode(', ', array_map(static fn($c) => "`{$c}`", array_keys($insertMap)));
+                        $valsSql = implode(', ', array_fill(0, count($insertMap), '?'));
+                        $insStmt = $pdo->prepare("INSERT INTO users ({$colsSql}) VALUES ({$valsSql})");
+                        $insStmt->execute(array_values($insertMap));
+
+                        $successMsg = 'Llogaria u krijua me sukses! Tani mund të kyçeni.';
+                    } else {
+                        $errorMsg = 'Struktura e tabelës users nuk u njoh.';
                     }
                 }
-
-                if (!empty($insertMap)) {
-                    $colsSql = implode(', ', array_map(static fn($c) => "`{$c}`", array_keys($insertMap)));
-                    $valsSql = implode(', ', array_fill(0, count($insertMap), '?'));
-                    $insStmt = $pdo->prepare("INSERT INTO users ({$colsSql}) VALUES ({$valsSql})");
-                    $insStmt->execute(array_values($insertMap));
-
-                    $successMsg = 'Llogaria u krijua me sukses! Tani mund të kyçeni.';
-                } else {
-                    $errorMsg = 'Struktura e tabelës users nuk u njoh.';
-                }
+            } catch (Throwable $e) {
+                error_log('Register error: ' . $e->getMessage());
+                $errorMsg = 'Ndodhi një gabim gjatë regjistrimit. Provoni përsëri.';
             }
-        } catch (Throwable $e) {
-            $errorMsg = 'Gabim gjatë regjistrimit: ' . $e->getMessage();
         }
     }
 }
@@ -110,11 +116,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         .auth-card {
             width: 100%;
             max-width: 460px;
-            background-color: #ffffff;
-            border: 1px solid #e5dfd3;
+            background-color: #123524;
+            border: 1px solid #235c40;
             border-radius: 16px;
             padding: 28px 26px;
-            box-shadow: 0 8px 24px rgba(41, 37, 36, 0.06);
+            box-shadow: 0 12px 32px rgba(3, 12, 7, 0.55);
         }
 
         .brand-badge {
@@ -123,9 +129,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             gap: 8px;
             padding: 5px 12px;
             border-radius: 999px;
-            background-color: #e6f2ed;
-            border: 1px solid #bfe0d3;
-            color: #1f6f54;
+            background-color: rgba(134, 239, 172, 0.14);
+            border: 1px solid rgba(134, 239, 172, 0.55);
+            color: #86efac;
             font-size: 0.82rem;
             font-weight: 700;
             margin-bottom: 14px;
@@ -135,20 +141,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             width: 8px;
             height: 8px;
             border-radius: 50%;
-            background-color: #1f6f54;
+            background-color: #84cc16;
         }
 
         .auth-title {
             margin: 0 0 6px;
             font-size: 1.55rem;
             font-weight: 800;
-            color: #1c1917;
+            color: #ffffff;
         }
 
         .auth-subtitle {
             margin: 0 0 20px;
             font-size: 0.92rem;
-            color: #686058;
+            color: #86efac;
         }
 
         .form-group {
@@ -160,7 +166,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             margin-bottom: 6px;
             font-size: 0.9rem;
             font-weight: 700;
-            color: #292524;
+            color: #ffffff;
         }
 
         .role-grid {
@@ -195,46 +201,47 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             min-height: 70px;
             padding: 12px 14px;
             border-radius: 12px;
-            border: 1.5px solid #d5cec0;
-            background-color: #f8f6f1;
-            color: #292524;
-            transition: all 0.15s ease;
+            border: 1.5px solid #235c40;
+            background-color: #0a2216;
+            color: #ffffff;
+            transition: all 0.16s ease;
         }
 
         .role-option:hover .role-box {
-            background-color: #f1ede4;
+            border-color: rgba(134, 239, 172, 0.55);
+            background-color: #0f2c1d;
         }
 
         .role-option input[type="radio"]:checked + .role-box {
-            background-color: #e6f2ed;
-            border-color: #1f6f54;
-            box-shadow: 0 0 0 2px rgba(31, 111, 84, 0.16);
+            background-color: rgba(132, 204, 22, 0.14);
+            border-color: #84cc16;
+            box-shadow: 0 0 0 2px rgba(132, 204, 22, 0.25);
         }
 
         .role-title {
             display: block;
             font-size: 0.96rem;
             font-weight: 800;
-            color: #1c1917;
+            color: #ffffff;
             line-height: 1.3;
             margin-bottom: 3px;
         }
 
         .role-option input[type="radio"]:checked + .role-box .role-title {
-            color: #1f6f54;
+            color: #a3e635;
         }
 
         .role-desc {
             display: block;
             font-size: 0.8rem;
-            color: #686058;
+            color: #86efac;
             line-height: 1.35;
         }
 
         .role-hint {
             margin-top: 6px;
             font-size: 0.8rem;
-            color: #991b1b;
+            color: #fca5a5;
             font-weight: 600;
             min-height: 16px;
         }
@@ -243,44 +250,47 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             width: 100%;
             padding: 10px 13px;
             border-radius: 10px;
-            border: 1px solid #d5cec0;
-            background-color: #ffffff;
-            color: #1c1917;
+            border: 1px solid #235c40;
+            background-color: #0a2216;
+            color: #ffffff;
             font-size: 0.95rem;
+            transition: border-color 0.15s ease, box-shadow 0.15s ease;
         }
 
         .form-control::placeholder {
-            color: #8f867d;
+            color: rgba(134, 239, 172, 0.55);
         }
 
         .form-control:focus {
-            outline: 2px solid rgba(31, 111, 84, 0.22);
-            border-color: #1f6f54;
+            outline: none;
+            border-color: #86efac;
+            box-shadow: 0 0 0 3px rgba(134, 239, 172, 0.18);
         }
 
         .btn-submit {
             width: 100%;
             padding: 11px 16px;
             border-radius: 10px;
-            border: 1px solid #1f6f54;
-            background-color: #1f6f54;
-            color: #ffffff;
+            border: 1px solid #a3e635;
+            background-color: #84cc16;
+            color: #07170e;
             font-size: 0.96rem;
-            font-weight: 700;
+            font-weight: 800;
             cursor: pointer;
             margin-top: 6px;
-            transition: background-color 0.15s ease;
+            transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
         }
 
         .btn-submit:hover {
-            background-color: #175641;
-            border-color: #175641;
+            background-color: #65a30d;
+            border-color: #bef264;
+            color: #ffffff;
         }
 
         .alert-error {
-            background-color: #fef2f2;
-            border: 1px solid #fecaca;
-            color: #991b1b;
+            background-color: rgba(153, 27, 27, 0.25);
+            border: 1px solid #f87171;
+            color: #fecaca;
             padding: 11px 14px;
             border-radius: 10px;
             margin-bottom: 16px;
@@ -289,9 +299,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
 
         .alert-success {
-            background-color: #e6f2ed;
-            border: 1px solid #bfe0d3;
-            color: #175641;
+            background-color: rgba(132, 204, 22, 0.16);
+            border: 1px solid #86efac;
+            color: #dcfce7;
             padding: 11px 14px;
             border-radius: 10px;
             margin-bottom: 16px;
@@ -303,16 +313,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             margin-top: 18px;
             text-align: center;
             font-size: 0.88rem;
-            color: #686058;
+            color: #86efac;
         }
 
         .auth-footer a {
-            color: #1f6f54;
+            color: #ffffff;
             font-weight: 700;
+            border-bottom: 1px solid rgba(134, 239, 172, 0.55);
+            padding-bottom: 1px;
         }
 
         .auth-footer a:hover {
-            color: #175641;
+            color: #84cc16;
+            border-bottom-color: #84cc16;
         }
     </style>
 </head>
@@ -336,11 +349,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             <?php if ($successMsg !== ''): ?>
                 <div class="alert-success">
                     <?= htmlspecialchars($successMsg, ENT_QUOTES, 'UTF-8') ?>
-                    <a href="login.php" style="text-decoration: underline !important; margin-left: 6px;">Kyçu tani</a>
+                    <a href="<?= htmlspecialchars($loginHref, ENT_QUOTES, 'UTF-8') ?>" style="text-decoration: underline !important; margin-left: 6px; color: #a3e635;">Kyçu tani</a>
                 </div>
             <?php endif; ?>
 
             <form method="POST" action="" id="registerForm">
+                <?= csrf_field() ?>
+                <?php if ($redirectTarget !== ''): ?>
+                    <input type="hidden" name="redirect" value="<?= htmlspecialchars($redirectTarget, ENT_QUOTES, 'UTF-8') ?>">
+                <?php endif; ?>
+
                 <div class="form-group">
                     <span class="form-label">Regjistrohu si</span>
                     <div class="role-grid">
@@ -417,7 +435,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             </form>
 
             <div class="auth-footer">
-                Keni llogari? <a href="login.php">Kyçuni këtu</a>
+                Keni llogari? <a href="<?= htmlspecialchars($loginHref, ENT_QUOTES, 'UTF-8') ?>">Kyçuni këtu</a>
             </div>
         </div>
     </div>

@@ -1,21 +1,21 @@
 <?php
-// Kombinimi #4: Krem/Fildish i ngrohtë (#f6f3ec) + E gjelbër smeraldi (#1f6f54) + Gri e ngrohtë (#292524)
+// Kombinimi: Dark Green (#0a2216) + Lime Green (#84cc16) + White (#ffffff) + Light Green (#86efac)
 ?>
 <style>
     :root {
-        --bg-page: #f6f3ec;
-        --bg-surface: #ffffff;
-        --bg-muted: #ebe5d8;
-        --bg-soft-emerald: #e6f2ed;
-        --border-subtle: #e5dfd3;
-        --border-strong: #d5cec0;
-        --border-emerald: #bfe0d3;
-        --text-main: #292524;
-        --text-strong: #1c1917;
-        --text-muted: #686058;
-        --accent-emerald: #1f6f54;
-        --accent-emerald-hover: #175641;
-        --shadow-card: 0 4px 14px rgba(41, 37, 36, 0.05);
+        --bg-page: #0a2216;
+        --bg-surface: #123524;
+        --bg-muted: #1b4d34;
+        --bg-soft-emerald: rgba(134, 239, 172, 0.16);
+        --border-subtle: #235c40;
+        --border-strong: #327d58;
+        --border-emerald: #86efac;
+        --text-main: #ffffff;
+        --text-strong: #ffffff;
+        --text-muted: #86efac;
+        --accent-emerald: #84cc16;
+        --accent-emerald-hover: #65a30d;
+        --shadow-card: 0 6px 18px rgba(3, 12, 7, 0.48);
     }
 
     *, *::before, *::after {
@@ -25,10 +25,34 @@
     html, body {
         margin: 0;
         padding: 0;
-        background-color: var(--bg-page);
-        color: var(--text-main);
+        min-height: 100vh;
+        background-color: var(--bg-page) !important;
+        color: var(--text-main) !important;
         font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
         line-height: 1.5;
+    }
+
+    body {
+        position: relative;
+        isolation: isolate;
+    }
+
+    body::before {
+        content: "";
+        position: fixed;
+        inset: 0;
+        z-index: 0;
+        pointer-events: none;
+        background-image: url("/sport_system/sport_system/img/background.png");
+        background-repeat: repeat;
+        background-size: 480px 480px;
+        opacity: 0.22;
+        mix-blend-mode: screen;
+    }
+
+    body > * {
+        position: relative;
+        z-index: 1;
     }
 
     a {
@@ -78,10 +102,10 @@
         display: inline-block;
         padding: 10px 16px;
         border-radius: 10px;
-        border: 1px solid var(--accent-emerald);
+        border: 1px solid #a3e635;
         background-color: var(--accent-emerald);
-        color: #ffffff;
-        font-weight: 700;
+        color: #07170e;
+        font-weight: 800;
         font-size: 0.9rem;
         cursor: pointer;
         transition: background-color 0.15s ease;
@@ -89,7 +113,7 @@
 
     .btn-primary:hover {
         background-color: var(--accent-emerald-hover);
-        border-color: var(--accent-emerald-hover);
+        border-color: #bef264;
         color: #ffffff;
     }
 
@@ -113,14 +137,14 @@
     input, select, textarea {
         font-family: inherit;
         color: var(--text-strong);
-        background-color: var(--bg-surface);
+        background-color: #081b12;
         border: 1px solid var(--border-strong);
         border-radius: 10px;
         padding: 9px 12px;
     }
 
     input:focus, select:focus, textarea:focus {
-        outline: 2px solid rgba(31, 111, 84, 0.25);
+        outline: 2px solid rgba(132, 204, 22, 0.35);
         border-color: var(--accent-emerald);
     }
 
@@ -141,12 +165,24 @@
 
     th {
         background-color: var(--bg-soft-emerald);
-        color: var(--accent-emerald);
+        color: #86efac;
         font-weight: 700;
         font-size: 0.86rem;
     }
 
     tr:last-child td {
         border-bottom: none;
+    }
+
+    @media (max-width: 600px) {
+        body::before {
+            background-size: 340px 340px;
+        }
+    }
+
+    @media print {
+        body::before {
+            display: none;
+        }
     }
 </style>

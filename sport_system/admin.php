@@ -120,7 +120,6 @@ $trainers = $pdo
     ->query('SELECT id, emri_mbiemri, sporti, eksperienca, cmimi_ora, aktiv FROM trainers ORDER BY id ASC')
     ->fetchAll(PDO::FETCH_ASSOC);
 
-// Zbulojmë kolonat e disponueshme te reservations dhe users
 $resColsStmt = $pdo->query('DESCRIBE reservations');
 $resCols = $resColsStmt
     ? array_map(static fn($r) => (string)($r['Field'] ?? ''), $resColsStmt->fetchAll(PDO::FETCH_ASSOC))
@@ -196,8 +195,8 @@ $reservations = $pdo
     <title>Paneli Admin — Qendra Sportive</title>
     <style>
         body {
-            background: #070d19;
-            color: #f8fafc;
+            background: #0a2216 !important;
+            color: #ffffff;
             font-family: system-ui, -apple-system, sans-serif;
             margin: 0;
         }
@@ -207,16 +206,17 @@ $reservations = $pdo
             padding: 0 18px;
         }
         .card {
-            background: #0f172a;
-            border: 1px solid rgba(148, 163, 184, 0.16);
+            background: #123524;
+            border: 1px solid #235c40;
             border-radius: 16px;
             padding: 24px;
             margin-bottom: 24px;
-            box-shadow: 0 14px 32px rgba(0, 0, 0, 0.35);
+            box-shadow: 0 14px 32px rgba(3, 12, 7, 0.45);
         }
         h2 {
             margin: 0 0 16px;
             font-size: 1.3rem;
+            color: #ffffff;
         }
         .grid-form {
             display: grid;
@@ -228,7 +228,7 @@ $reservations = $pdo
             display: block;
             margin-bottom: 6px;
             font-size: 0.86rem;
-            color: #cbd5e1;
+            color: #86efac;
             font-weight: 600;
         }
         input {
@@ -236,74 +236,88 @@ $reservations = $pdo
             box-sizing: border-box;
             padding: 10px 12px;
             border-radius: 9px;
-            border: 1px solid rgba(148, 163, 184, 0.25);
-            background: #09101d;
-            color: #f8fafc;
+            border: 1px solid #327d58;
+            background: #081b12;
+            color: #ffffff;
+        }
+        input:focus {
+            outline: 2px solid rgba(132, 204, 22, 0.35);
+            border-color: #84cc16;
         }
         .btn-add {
             padding: 11px 16px;
-            border: none;
+            border: 1px solid #a3e635;
             border-radius: 9px;
-            background: #16a34a;
-            color: #ffffff;
-            font-weight: 700;
+            background: #84cc16;
+            color: #07170e;
+            font-weight: 800;
             cursor: pointer;
+            transition: background-color 0.15s ease;
         }
         .btn-add:hover {
-            background: #15803d;
+            background: #65a30d;
+            color: #ffffff;
         }
         .btn-del {
             padding: 6px 11px;
-            border: none;
+            border: 1px solid #f87171;
             border-radius: 7px;
-            background: rgba(239, 68, 68, 0.22);
-            color: #fca5a5;
+            background: rgba(239, 68, 68, 0.25);
+            color: #ffffff;
             font-weight: 600;
             cursor: pointer;
+            transition: background-color 0.15s ease;
         }
         .btn-del:hover {
-            background: #b91c1c;
+            background: #dc2626;
             color: #ffffff;
         }
         .btn-confirm {
             padding: 6px 11px;
-            border: none;
+            border: 1px solid #a3e635;
             border-radius: 7px;
-            background: rgba(22, 163, 74, 0.22);
-            color: #86efac;
-            font-weight: 600;
+            background: #84cc16;
+            color: #07170e;
+            font-weight: 700;
             cursor: pointer;
+            transition: background-color 0.15s ease;
         }
         .btn-confirm:hover {
-            background: #15803d;
+            background: #65a30d;
             color: #ffffff;
         }
         .btn-muted {
             padding: 6px 11px;
-            border: 1px solid rgba(148, 163, 184, 0.25);
+            border: 1px solid #86efac;
             border-radius: 7px;
-            background: rgba(30, 41, 59, 0.85);
-            color: #cbd5e1;
+            background: rgba(134, 239, 172, 0.16);
+            color: #ffffff;
             font-weight: 600;
             cursor: pointer;
+            transition: background-color 0.15s ease;
+        }
+        .btn-muted:hover {
+            background: rgba(134, 239, 172, 0.28);
         }
         .alert-ok {
             padding: 11px 14px;
             border-radius: 10px;
-            background: rgba(22, 163, 74, 0.18);
-            color: #86efac;
+            background: rgba(134, 239, 172, 0.18);
+            border: 1px solid #86efac;
+            color: #ffffff;
             margin-bottom: 18px;
+            font-weight: 600;
         }
         .alert-err {
             padding: 11px 14px;
             border-radius: 10px;
-            background: rgba(239, 68, 68, 0.18);
-            color: #fca5a5;
+            background: rgba(220, 38, 38, 0.22);
+            border: 1px solid #f87171;
+            color: #ffffff;
             margin-bottom: 18px;
+            font-weight: 600;
         }
-        .table-responsive {
-            overflow-x: auto;
-        }
+        .table-responsive { overflow-x: auto; }
         table {
             width: 100%;
             border-collapse: collapse;
@@ -312,16 +326,17 @@ $reservations = $pdo
         th, td {
             padding: 11px 10px;
             text-align: left;
-            border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+            border-bottom: 1px solid #235c40;
         }
         th {
-            color: #94a3b8;
+            color: #86efac;
             font-size: 0.8rem;
             text-transform: uppercase;
+            background: rgba(134, 239, 172, 0.14);
         }
         .empty-msg {
             text-align: center;
-            color: #94a3b8;
+            color: #86efac;
             padding: 18px;
         }
         .actions-cell {
